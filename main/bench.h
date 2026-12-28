@@ -7,6 +7,7 @@
 
 typedef enum { TEST_WIRING, VIEW_LIVE, VIEW_DAC } bench_mode_t;
 typedef enum { VIEW_PANEL, VIEW_FIT, VIEW_WIDE } video_layout_t;
+enum { LIVE_RF_SAMPLES = 24, LIVE_RF_TIMEOUT_MS = 6000 };
 
 typedef struct {
     video_measure_t signal;
@@ -15,6 +16,7 @@ typedef struct {
     uint32_t lost, bad_eof, drops, last_beat, last_carrier, wave_window;
     uint32_t repeats, missed, average10, colors;
     int pair_phase, strength;
+    uint8_t rf[LIVE_RF_SAMPLES], rf_count;
     bool locked, rf_video, menu_expired, frame_color;
     rx_result_t last_error;
 } monitor_stats_t;

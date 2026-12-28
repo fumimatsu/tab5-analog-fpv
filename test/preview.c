@@ -122,6 +122,94 @@ static void restart_held(bench_t *b, bool past_wait)
     CHECK(b->phase == (past_wait ? CONNECT : POWER_WAIT));
 }
 
+static void waterfall_screens(bench_t *b)
+{
+    watch_t *w=&b->watch;
+    CHECK(watch_choose(w,gesture_at(612,1060,100)) && w->mode==WATCH_WATERFALL);
+    render(b,NULL);
+    for (int p=0;p<=WF_ALL;++p) {
+        int page=gesture_at(62+85*p,172,100);
+        CHECK(page==KEY_WF_PAGE+p && watch_choose(w,page));
+        unsigned n=wf_width(p);
+        waterfall_t *wf=&w->wf;
+        if (p==WF_ALL) {
+            /* A recent preset can highlight a measured channel before
+             * this screen has any rows. R1..R4 should appear immediately. */
+            w->recent[24]=(watch_reading_t){.valid=true,.at=w->now-400,.level=84,.hits=2};
+            render(b,NULL);
+            uint16_t before=pixels[240*720+29], untouched=pixels[240*720+365];
+            CHECK(pixels[(240+3*108)*720+29]!=before);
+            for (unsigned j=0;j<4;++j) {
+                uint8_t level=(uint8_t[]){0,75,28,3}[j];
+                w->recent[j]=(watch_reading_t){.valid=true,.at=w->now,.level=level,.hits=j==1};
+                wf->partial[j]=level;
+            }
+            wf->offset=4;
+            flushed=false;
+            render(b,"waterfall-first.rgb565");
+            CHECK(flushed && pixels[240*720+29]!=before);
+            CHECK(pixels[240*720+365]==untouched);
+            CHECK(pixels[340*720+29]!=pixels[340*720+365]);
+            CHECK(gesture_at(160,250,100)==KEY_WF_TUNE+WF_ALL*W4_CHANNELS+1);
+            w->now+=WF_FRESH_MS+1;
+            render(b,NULL);
+            CHECK(pixels[240*720+29]==before);
+            wf->offset=0;
+        }
+        wf->used=wf->lines=WF_ROWS;
+        wf->elapsed=n*75;
+        wf->completed=w->now;
+        for (int r=0;r<WF_ROWS;++r)
+            for (unsigned i=0;i<n;++i) {
+                unsigned level=(i*17+r*23+i*r)%12;
+                if (p==WF_ALL) {
+                    if (i==24 && r>=9) level+=r<14 ? (r-8)*13 : 84;
+                    if (i==0 && r>=10) level+=21;
+                    if (i==3 && r<11) level+=43;
+                    if (i==35 || i==13 || i==18) level+=i==35 ? 68 : 39;
+                    if (i==44 && r>=21) level+=49;
+                    if (r==WF_ROWS-1)
+                        w->recent[i]=(watch_reading_t){.valid=true,.at=w->now,
+                            .level=level,.hits=i==24 ? 3 : i==35 ? 2 : i==44 ? 1 : 0};
+                } else {
+                    if (i%8==1 && r>=9) level+=r<14 ? (r-8)*14 : 85;
+                    if (i%8==2 && r>=10) level+=17;
+                    if (i%8==3 && r<11) level+=43;
+                }
+                wf->row[r][i]=level;
+            }
+        render(b,p==0 ? "waterfall-4ch.rgb565" : p==1 ? "waterfall.rgb565" :
+               p==WF_ALL ? "waterfall-all.rgb565" : NULL);
+        int width=p==0 ? 168 : 84;
+        for (unsigned i=0;i<n;++i) {
+            int x=24+width*(i%8)+width/2;
+            int y=236+108*(i/8);
+            CHECK(gesture_at(x,y+18,100)==KEY_WF_TUNE+p*W4_CHANNELS+(int)i);
+            CHECK(gesture_at(x,y+(p==WF_ALL ? 90 : 580),100)==KEY_WF_TUNE+p*W4_CHANNELS+(int)i);
+        }
+    }
+    CHECK(watch_choose(w,gesture_at(646,844,100)) && w->pin==W4_SLOTS+47);
+    w->selected=w->pin;
+    b->phase=MEASURE;
+    b->freq=5621;
+    strcpy(b->channel,"L8");
+    render(b,NULL);
+    CHECK(gesture_at(340,390,100)=='f');
+    CHECK(gesture_events(63,825,100,0)==0);
+    CHECK(gesture_at(63,931,100)==KEY_WF_TUNE+WF_ALL*W4_CHANNELS+40);
+    CHECK(gesture_at(645,931,100)==KEY_WF_TUNE+WF_ALL*W4_CHANNELS+47);
+    int back=gesture_at(617,1050,100);
+    CHECK(back==KEY_WF && watch_choose(w,back) && watch_release(w,w->now,true,0));
+    watch_resume(w,w->now);
+    b->phase=WATCHING;
+    render(b,NULL);
+    CHECK(gesture_at(170,1200,100)=='X');
+    CHECK(watch_choose(w,gesture_at(365,1060,100)) && w->mode==WATCH_MONITOR);
+    b->freq=0;
+    b->channel[0]=0;
+    render(b,NULL);
+}
+
 static void watch_screens(void)
 {
     bench_t b = {.step = -1};
@@ -133,6 +221,11 @@ static void watch_screens(void)
     CHECK(gesture_at(606,1060,100) == KEY_EDIT);
     watch_configure(w,KEY_EDIT);
     render(&b, "channels.rgb565");
+    CHECK(gesture_events(595,42,100,0)==0);
+    render(&b,"licenses.rgb565");
+    CHECK(gesture_events(60,353,100,0)==0);
+    CHECK(gesture_events(370,1195,100,0)==0);
+    render(&b,NULL);
     CHECK(gesture_at(632,185,100) == KEY_SLOT+3);
     for (int i = 0; i < W4_CHANNELS; ++i)
         CHECK(gesture_at(60+(i%8)*85,353+(i/8)*108,100) == KEY_CHANNEL+i);
@@ -148,10 +241,21 @@ static void watch_screens(void)
     render(&b,"startup.rgb565");
     CHECK(gesture_at(170,1200,100) == 'X');
     CHECK(gesture_events(582,1200,150,0) == 0);
-    CHECK(gesture_at(582,1200,1500) == KEY_C5_RESTART);
+    CHECK(gesture_events(582,1200,1500,0) == 0);
+    CHECK(gesture_events(410,1050,100,0)==0 && gesture_events(600,1050,100,0)==0);
+    CHECK(gesture_events(180,330,100,0)==0);
     CHECK(tap_at(582,1200,LV_EVENT_LONG_PRESSED_REPEAT) == 0);
+    b.watch.now=C5_ENUM_MS;
+    render(&b,NULL);
+    CHECK(gesture_events(170,1050,100,0)==0);
+    b.phase=IDENTIFY;
+    render(&b,NULL);
+    CHECK(gesture_events(180,330,100,0)==0);
+    b.phase=WATCHING;
+    render(&b,NULL);
     restart_held(&b,false);
     CHECK(bench_tick(&b,b.deadline,NULL,NULL) == POWER_ON_C5);
+    b.phase=WATCHING;
     render(&b,NULL);
     restart_held(&b,true);
     b.watch.now += C5_ENUM_MS;
@@ -188,7 +292,9 @@ static void watch_screens(void)
     CHECK(gesture_at(400,1050,100) == KEY_MONITOR);
     CHECK(gesture_at(160,1050,100) == KEY_WATCH);
     CHECK(gesture_at(360,1200,100) == 'X');
+    waterfall_screens(&b);
     w->mode = WATCH_AUTO;
+    w->streak[1]=2;
     render(&b,"simulated-auto.rgb565");
     CHECK(gesture_events(582,1200,150,0) == 0);
     CHECK(gesture_at(582,1200,1500) == KEY_C5_RESTART);
@@ -207,6 +313,29 @@ static void watch_screens(void)
         sample[i] = bars[(i % DISPLAY_W)*8/DISPLAY_W];
     screen_frame(sample);
     render(&b,"simulated-hold.rgb565");
+    CHECK(gesture_at(602,1060,100)==KEY_WF);
+    w->mode=WATCH_WATERFALL;
+    w->selected=w->pin=W4_SLOTS+24;
+    b.monitor.signal.rows=240;
+    b.monitor.signal.missing=0;
+    b.monitor.last_beat=w->now;
+    static const uint8_t levels[]={19,23,38,51,63,60,53,56,76,74,77,79,77,73,75,78,78,71,65,70,79,77,78,82};
+    memcpy(b.monitor.rf,levels,sizeof(levels));
+    b.monitor.rf_count=sizeof(levels);
+    render(&b,"waterfall-hold.rgb565");
+    CHECK(gesture_at(360,320,100)=='f');
+    for (int i=0;i<8;++i)
+        CHECK(gesture_at(66+i*84,930,100)==KEY_WF_TUNE+WF_ALL*W4_CHANNELS+24+i);
+    uint16_t strong=pixels[826*720+400];
+    w->now+=LIVE_RF_TIMEOUT_MS+1;
+    b.monitor.locked=false;
+    render(&b,"waterfall-no-sync.rgb565");
+    CHECK(pixels[826*720+400]!=strong);
+    b.monitor.locked=true;
+    w->mode=WATCH_AUTO;
+    w->selected=1;
+    w->pin=-1;
+    render(&b,NULL);
     CHECK(gesture_at(582,1200,1500) == KEY_C5_RESTART);
     CHECK(gesture_at(400,490,100) == 'f');
     for (int i=0; i<4; ++i)

@@ -197,6 +197,181 @@ static void test_selection(void)
     CHECK(watch_poll(&b.watch,34502,NULL) == WATCH_ERROR);
 }
 
+/* Decode the actual USB bytes with the same decoder as the unchanged C5.
+ * The simulated receiver knows nothing about pages or the saved slots. */
+static c5_message_t w4_reply(const watch_t *w)
+{
+    unsigned cmd = w4_decode(w->packet+1,w->length-2);
+    CHECK((cmd&W4_COMMAND) && w->pending);
+    w4_report_t r = {.seq=(cmd>>24)&31u, .count=(cmd&W4_SWEEP) ? 4 : 1};
+    for (int i=0;i<r.count;++i) {
+        unsigned id=(cmd>>(6*i)) & 63;
+        CHECK(id<W4_CHANNELS);
+        r.item[i]=(w4_item_t){.id=id,.mhz=watch_mhz(id),.level=id+1,.confidence=100};
+    }
+    char line[W4_REPLY];
+    CHECK(w4_format(line,&r));
+    return parse(line);
+}
+
+static void test_progressive(void)
+{
+    watch_t w;
+    uint32_t tick=UINT32_MAX-250;
+    watch_begin(&w,ids,KEY_MONITOR);
+    CHECK(watch_poll(&w,tick,NULL)==WATCH_SEND);
+    c5_message_t r=w4_reply(&w);
+    r.report.item[1].level=84;
+    CHECK(watch_poll(&w,tick+=100,&r)==WATCH_SEND);
+    CHECK(watch_recent(&w,24)->level==84 && watch_recent(&w,24)->hits==1);
+    CHECK(watch_choose(&w,KEY_WF_PAGE+WF_ALL));
+    r=w4_reply(&w);
+    r.report.item[1].level=91;
+    CHECK(watch_poll(&w,tick+=100,&r)==WATCH_SEND);
+    CHECK(watch_recent(&w,24)->level==84 && !w.wf.batches);
+    CHECK(!watch_recent(&w,0) && wf_sample(&w.wf,0,0)==WF_EMPTY);
+    CHECK(wf_sample(&w.wf,48,0)==WF_EMPTY && wf_sample(&w.wf,0,WF_ROWS)==WF_EMPTY);
+    for (unsigned pass=0;pass<WF_ROWS+2;++pass) {
+        for (unsigned col=0;col<W4_CHANNELS;col+=W4_SLOTS) {
+            r=w4_reply(&w);
+            for (unsigned i=0;i<W4_SLOTS;++i) {
+                w4_item_t *v=&r.report.item[i];
+                v->level=pass+i;
+                if (i==1) v->confidence=19;
+                if (i==2) v->offset=3001;
+                if (i==3) v->offset=pass==2 ? -3001 : -3000;
+            }
+            CHECK(watch_poll(&w,tick+=100,&r)==WATCH_SEND);
+            CHECK(w.wf.batches==pass*12+col/4+1 && w.wf.updated==tick);
+            CHECK(w.wf.lines==pass+(col==44));
+            for (unsigned id=0;id<W4_CHANNELS;++id) {
+                int last=(int)pass-(id>=col+4);
+                for (unsigned age=0;age<WF_ROWS;++age) {
+                    unsigned expect=last<(int)age ? WF_EMPTY : (unsigned)last+id%4-age;
+                    CHECK(wf_sample(&w.wf,id,age)==expect);
+                }
+            }
+            /* E1 and F5 also have one valid observation from MONITOR. */
+            unsigned streak=pass+1+(col==24 || col==36);
+            CHECK(watch_recent(&w,col)->hits==(streak<WF_HITS ? streak : WF_HITS));
+            CHECK(!watch_recent(&w,col+1)->hits && !watch_recent(&w,col+2)->hits);
+            if (pass==2 || pass==3) CHECK(watch_recent(&w,col+3)->hits==pass-2);
+        }
+    }
+    CHECK(w.wf.used==WF_ROWS && w.wf.head==2 && w.wf.elapsed==1200);
+    w.now=tick+WF_FRESH_MS;
+    CHECK(watch_recent(&w,47) && !watch_recent(&w,43));
+    ++w.now;
+    CHECK(!watch_recent(&w,47) && !watch_recent(&w,W4_CHANNELS));
+    CHECK(wf_sample(&w.wf,47,0)==WF_ROWS+4);
+    /* A response for a superseded query cannot increment hits. */
+    r=w4_reply(&w);
+    CHECK(watch_choose(&w,KEY_WF_TUNE+WF_ALL*W4_CHANNELS+1));
+    CHECK(watch_poll(&w,++w.now,&r)==WATCH_SEND);
+    r=w4_reply(&w);
+    CHECK(watch_poll(&w,++w.now,&r)==WATCH_LOCK);
+    CHECK(!watch_recent(&w,1) && !watch_recent(&w,47));
+}
+
+static void test_waterfall(void)
+{
+    watch_t w;
+    for (int p=0;p<=WF_ALL;++p) {
+        watch_begin(&w,ids,KEY_WF_PAGE+p);
+        unsigned width = p==0 ? 4 : p==WF_ALL ? 48 : 8;
+        unsigned start = UINT32_MAX-207;
+        CHECK(watch_poll(&w,start,NULL)==WATCH_SEND);
+        for (int row=0;row<WF_ROWS+2;++row) {
+            for (unsigned col=0;col<width;col+=4) {
+                CHECK(w.wf.lines==(unsigned)row && w.wf.offset==col);
+                c5_message_t m=w4_reply(&w);
+                CHECK(m.report.count==4 && !w.tuning);
+                for (unsigned i=0;i<4;++i) {
+                    unsigned expected=p==0 ? ids[i] : (p==WF_ALL ? 0 : (p-1)*8)+col+i;
+                    CHECK(m.report.item[i].id==expected);
+                }
+                start+=100;
+                CHECK(watch_poll(&w,start,&m)==WATCH_SEND);
+            }
+            CHECK(w.wf.lines==(unsigned)row+1 && w.wf.elapsed==width/4*100);
+            for (unsigned i=0;i<width;++i)
+                CHECK(w.wf.row[row%WF_ROWS][i]==wf_channel(&w,i)+1);
+        }
+        CHECK(w.wf.used==WF_ROWS && w.wf.head==2 && w.rounds==0);
+        CHECK(!memcmp(ids,w.id,sizeof(ids)) && watch_resume_key(&w)==KEY_WF_PAGE+p);
+        for (unsigned i=0;i<width;++i) {
+            int key=KEY_WF_TUNE+p*W4_CHANNELS+(int)i;
+            c5_message_t old=w4_reply(&w);
+            CHECK(watch_choose(&w,key));
+            CHECK(watch_poll(&w,++start,&old)==WATCH_SEND);
+            CHECK(w.wf.lines==WF_ROWS+2 && w.wf.offset==0);
+            c5_message_t ack=w4_reply(&w);
+            CHECK(ack.report.count==1 && ack.report.item[0].id==wf_channel(&w,i));
+            CHECK(watch_poll(&w,++start,&ack)==WATCH_LOCK);
+            CHECK(watch_resume_key(&w)==key && !watch_release(&w,start+2000,false,0));
+            CHECK(watch_choose(&w,KEY_WF) && watch_release(&w,start,true,start));
+            watch_resume(&w,start);
+            CHECK(watch_poll(&w,++start,NULL)==WATCH_SEND && !w.tuning && !w.wf.offset);
+        }
+    }
+    CHECK(!watch_choose(&w,KEY_WF_TUNE+4) && !watch_choose(&w,KEY_WF_PAGE+WF_ALL+1));
+    CHECK(!watch_choose(&w,KEY_WF_TUNE+W4_CHANNELS+8));
+    CHECK(!watch_choose(&w,KEY_WF_TUNE+(WF_ALL+1)*W4_CHANNELS));
+
+    /* Change the band halfway through an ALL sweep, then change the
+     * desired tune before the ACK. Neither previous result may leak. */
+    watch_begin(&w,ids,KEY_WF_PAGE+WF_ALL);
+    CHECK(watch_poll(&w,1,NULL)==WATCH_SEND);
+    c5_message_t m=w4_reply(&w);
+    CHECK(watch_poll(&w,100,&m)==WATCH_SEND && w.wf.offset==4);
+    CHECK(watch_choose(&w,KEY_WF_PAGE+WF_ALL) && !w.discard && w.wf.offset==4);
+    m=w4_reply(&w);
+    CHECK(watch_choose(&w,KEY_WF_PAGE+2) && watch_poll(&w,200,&m)==WATCH_SEND);
+    CHECK(w.wf.page==2 && !w.wf.used && !w.wf.offset);
+    m=w4_reply(&w);
+    CHECK(m.report.item[0].id==8);
+    CHECK(watch_choose(&w,KEY_WF_TUNE+2*W4_CHANNELS+1));
+    CHECK(watch_poll(&w,300,&m)==WATCH_SEND);
+    m=w4_reply(&w);
+    CHECK(m.report.item[0].id==9 && m.report.count==1);
+    CHECK(watch_choose(&w,KEY_WF_TUNE+2*W4_CHANNELS+2));
+    CHECK(watch_poll(&w,400,&m)==WATCH_SEND && w.selected<0);
+    m=w4_reply(&w);
+    CHECK(m.report.item[0].id==10 && watch_poll(&w,450,&m)==WATCH_LOCK);
+    CHECK(watch_choose(&w,KEY_WATCH) && watch_release(&w,500,true,500));
+    watch_resume(&w,500);
+    CHECK(watch_poll(&w,501,NULL)==WATCH_SEND);
+    m=w4_reply(&w);
+    CHECK(m.report.count==4 && m.report.item[0].id==ids[0]);
+    CHECK(watch_choose(&w,KEY_WF));
+    CHECK(watch_poll(&w,550,&m)==WATCH_SEND);
+    m=w4_reply(&w);
+    CHECK(watch_poll(&w,560,&m)==WATCH_SEND && w.wf.offset==4);
+    CHECK(watch_poll(&w,2060,NULL)==WATCH_SEND && w.retries==1 && w.wf.offset==4);
+    m=w4_reply(&w);
+    CHECK(m.report.item[0].id==12);
+    m.report.item[2].mhz++;
+    CHECK(watch_poll(&w,2070,&m)==WATCH_ERROR && !w.wf.used);
+
+    /* Recovery restores the temporary channel, never the wrong saved
+     * slot. A valid tune ACK cannot override a mismatched status. */
+    bench_t b;
+    int pin=KEY_WF_TUNE+WF_ALL*W4_CHANNELS+47;
+    bench_prepare(&b,pin,ids,CFG_OK,0,C5_OFF_MS,NONE);
+    CHECK(b.watch.enabled && b.watch.wf.page==WF_ALL && b.watch.pin==W4_SLOTS+47);
+    bench_fail(&b,USB_LOST);
+    CHECK(bench_restart_key(&b,false)==pin);
+    startup(&b,pin);
+    m=status(1);
+    CHECK(bench_tick(&b,1810,&m,NULL)==NO_ACTION && b.phase==WATCHING);
+    CHECK(bench_tick(&b,1820,NULL,NULL)==SEND_WATCH);
+    c5_message_t ack=w4_reply(&b.watch);
+    CHECK(ack.report.count==1 && ack.report.item[0].id==47);
+    CHECK(bench_tick(&b,1850,&ack,NULL)==ASK_STATUS);
+    CHECK(!strcmp(b.expected,"L8"));
+    CHECK(bench_tick(&b,1870,&m,NULL)==NO_ACTION && b.fault==TUNE_FAILED);
+}
+
 static void test_guards(void)
 {
     bench_t b;
@@ -363,9 +538,11 @@ int main(void)
     test_touch_guard();
     packet_test();
     test_auto();
+    test_waterfall();
+    test_progressive();
     test_selection();
     reply_test();
     test_guards();
-    puts("OK - WATCH4, boot, power cycle, recovery, channel identity, AUTO, MONITOR, tap, expiry and settings");
+    puts("OK - WATCH4, boot, recovery, AUTO, MONITOR, waterfall pages, tune, expiry and settings");
     return 0;
 }

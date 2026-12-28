@@ -156,14 +156,22 @@ void screen_landscape(bool full)
     lv_obj_update_layout(lv_screen_active());
 }
 
+void screen_returned(void)
+{
+    /* A return with no signal may have blanked FB0 under the caption. */
+    if (!lv_obj_has_flag(empty, LV_OBJ_FLAG_HIDDEN)) lv_obj_invalidate(empty);
+}
+
 static void view_refresh(const bench_t *b, bool powered)
 {
     const monitor_stats_t *m = &b->monitor;
     const bool live = b->mode == VIEW_LIVE, failed = b->phase == FAILED;
     const bool stopped = b->phase == STOPPED;
     const bool show = m->displayed && (stopped || (b->phase == MEASURE && m->locked));
-    update(view_title, ACCENT, "%s  /  %s", b->watch.enabled ? "4CH WATCH" : live ? "LIVE" : "DAC TEST",
-           show ? (m->frame_color ? "COLOR" : "MONO") : live ? "AUTO" : "MONO");
+    update(view_title, ACCENT, "%s  /  %s", b->watch.mode == WATCH_WATERFALL ? "WATERFALL" :
+           b->watch.enabled ? "4CH WATCH" : live ? "LIVE" : "DAC TEST",
+           show ? (m->frame_color ? "COLOR" : "MONO") :
+           b->watch.mode == WATCH_WATERFALL ? "FIXED" : live ? "AUTO" : "MONO");
     update(view_power, b->fault == POWER_ERROR ? RED : powered ? AMBER : MUTED,
            "USB-A   %s", b->fault == POWER_ERROR ? "?" : powered ? "ON" : "OFF");
     if (b->channel[0]) update(station, WHITE, "%s   %d MHz", b->channel, b->freq);
@@ -317,6 +325,7 @@ void screen_build(void (*key_handler)(int))
     lv_obj_set_style_text_align(caption,LV_TEXT_ALIGN_CENTER,0);
     visible(restart_button,false);
     build_watch(base);
+    build_start(base);
     full_tap = hit_area(base, 0, 0, PANEL_W, PANEL_H);
     lv_obj_add_event_cb(full_tap, video_touched, LV_EVENT_LONG_PRESSED, NULL);
     visible(full_tap, false);
@@ -433,6 +442,7 @@ void screen_refresh(const bench_t *b, bool powered)
     if (test) test_refresh(b,powered);
     else if (!watch || small) view_refresh(b,powered);
     if (watch) watch_refresh(b,powered,small);
+    refresh_start(b,powered);
     if (watch && !active && b->watch.editing) refresh_editor(&b->watch);
     else if (editor) { lv_obj_delete(editor); editor = NULL; }
     button_action = locked ? 0 : active ? 'X' : 'S';

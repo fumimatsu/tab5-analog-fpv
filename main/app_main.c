@@ -191,11 +191,6 @@ static void save_stations(watch_t *w)
            stations[0], stations[1], stations[2], stations[3], esp_err_to_name(err));
 }
 
-static bool watch_key(int key)
-{
-    return key == KEY_WATCH || key == KEY_MONITOR || (key >= KEY_PIN && key < KEY_PIN+W4_SLOTS);
-}
-
 static bool send_watch(void)
 {
     const watch_t *w = &bench.watch;
@@ -285,6 +280,9 @@ static void log_status(void)
                    "pending=%d transitions=%" PRIu32 " retries=%" PRIu32 " waits=%" PRIu32 " levels=%d,%d,%d,%d\n",
                    w->mode, w->rounds, w->interval, w->selected, w->pending, w->transitions, w->retransmits,
                    w->busy_waits, w->level[0], w->level[1], w->level[2], w->level[3]);
+            if (w->mode == WATCH_WATERFALL)
+                printf("TAB5_WF page=%u lines=%u ms=%u partial=%u pin=%d\n",
+                       w->wf.page,(unsigned)w->wf.lines,(unsigned)w->wf.elapsed,w->wf.offset,w->pin);
         }
     }
     const rx_report_t *r = &bench.rx;
@@ -327,6 +325,14 @@ static int console_command(void)
             if (!strcmp(line, "PANEL")) return 'p';
             if (!strcmp(line, "WATCH") || !strcmp(line, "AUTO")) return KEY_WATCH;
             if (!strcmp(line, "MONITOR")) return KEY_MONITOR;
+            if (!strcmp(line, "WF")) return KEY_WF;
+            if (!strcmp(line, "WF 4")) return KEY_WF_PAGE;
+            if (!strcmp(line, "WF ALL")) return KEY_WF_PAGE+WF_ALL;
+            if (strlen(line) == 4 && !strncmp(line,"WF ",3)) {
+                const char *bands = "RABEFL";
+                const char *p = strchr(bands,line[3]);
+                if (p) return KEY_WF_PAGE+1+(int)(p-bands);
+            }
             if (!strcmp(line, "HOME")) return KEY_HOME;
             if (strlen(line) == 3 && line[0] == 'C' && line[1] == 'H' && line[2] >= '1' && line[2] <= '4')
                 return KEY_PIN + line[2] - '1';
@@ -515,6 +521,7 @@ static void resume_watch(uint32_t now)
     /* A return to scanning is not a successful capture. Only measured()
      * can clear the failure streak after one second of continuous input. */
     m->last_beat = m->last_carrier = m->last_frame = 0;
+    m->rf_count = 0;
     m->locked = m->rf_video = m->frame_color = false;
     m->fps10 = 0;
     m->strength = 0;
@@ -613,8 +620,6 @@ static void service(void)
     bool decoded = false;
     if (capturing && bench.phase == MEASURE && bench.mode != TEST_WIRING) {
         uint32_t now = now_ms();
-        if (bench.monitor.last_beat && now - bench.monitor.last_beat > 6000)
-            bench.monitor.last_beat = 0;
         uint32_t before = bench.monitor.windows;
         job.timing.start_us = (uint32_t)esp_timer_get_time();
         decoded = stream_update(&bench, now);
@@ -639,12 +644,13 @@ static void service(void)
     /* Present the new layout on the next fresh frame. Never scale and
      * submit the same field twice because of a tap. */
     if (bench.layout != ui_layout() && (decoded || !bench.monitor.locked)) {
+        uint32_t layout_start = (uint32_t)esp_timer_get_time();
         if (ui_set_layout(bench.layout) != ESP_OK) {
             bench_fail(&bench, DISPLAY_ERROR);
             return;
         }
-        printf("TAB5_VIEW mode=%s\n", bench.layout == VIEW_PANEL ? "PANEL" :
-               bench.layout == VIEW_FIT ? "FIT" : "WIDE");
+        printf("TAB5_VIEW mode=%s switch_us=%" PRIu32 "\n", bench.layout == VIEW_PANEL ? "PANEL" :
+               bench.layout == VIEW_FIT ? "FIT" : "WIDE", (uint32_t)esp_timer_get_time()-layout_start);
     }
     if (decoded) {
         job.packed = stream_source();
@@ -688,7 +694,7 @@ void app_main(void)
     read_stations();
     setvbuf(stdin, NULL, _IONBF, 0);
     printf("TAB5_BOOT version=%s rx=%s lcd=%s usb=%s power=%s clk=16 b0_to_b5=2,47,3,48,4,45 "
-           "edge=falling commands=START,WATCH,MONITOR,CH1..4,HOME,LIVE,RASTER,STOP,C5RESTART,STATUS,TRACE,SNAP,YUV,WAVE,WAVE10,RF,FULL,WIDE,PANEL\n",
+           "edge=falling commands=START,WATCH,MONITOR,WF,CH1..4,HOME,LIVE,RASTER,STOP,C5RESTART,STATUS,TRACE,SNAP,YUV,WAVE,WAVE10,RF,FULL,WIDE,PANEL\n",
            esp_app_get_description()->version,
            esp_err_to_name(rx), esp_err_to_name(screen), esp_err_to_name(host), esp_err_to_name(power));
     printf("TAB5_RAM internal_free=%u dma_largest=%u\n",
@@ -754,7 +760,19 @@ void app_main(void)
         } else if (key) {
             bench_view(&bench, key);
         }
+        uint32_t batches = bench.watch.wf.batches;
         if (bench_active(&bench)) service();
+        bool fresh_group = bench.watch.mode == WATCH_WATERFALL &&
+            bench.watch.wf.page == WF_ALL && batches != bench.watch.wf.batches;
+        if (fresh_group) {
+            const waterfall_t *wf = &bench.watch.wf;
+            unsigned first = (wf->offset+W4_CHANNELS-W4_SLOTS)%W4_CHANNELS;
+            const watch_reading_t *v = &bench.watch.recent[first];
+            printf("TAB5_GROUP first=%u done=%u ms=%u levels=%u,%u,%u,%u hits=%u,%u,%u,%u\n",
+                   first,first+W4_SLOTS,(unsigned)(wf->offset ? wf->updated-wf->started : wf->elapsed),
+                   v[0].level,v[1].level,v[2].level,v[3].level,
+                   v[0].hits,v[1].hits,v[2].hits,v[3].hits);
+        }
         if (running && !bench_active(&bench)) {
             finish();
             last_stop = now_ms();
@@ -768,7 +786,7 @@ void app_main(void)
             }
         }
         uint32_t now = now_ms();
-        if (key || old != bench.phase || old_layout != ui_layout() || was_locked != bench.monitor.locked ||
+        if (key || fresh_group || old != bench.phase || old_layout != ui_layout() || was_locked != bench.monitor.locked ||
             (bench_active(&bench) && now - last_draw >= 250)) {
             ui_refresh(&bench, powered);
             last_draw = now;

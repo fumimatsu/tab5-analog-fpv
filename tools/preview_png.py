@@ -6,7 +6,9 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = ("startup", "simulated-auto", "restarting", "no-usb", "ready",
-         "simulated-live", "channels", "simulated-watch", "simulated-hold")
+         "simulated-live", "channels", "simulated-watch", "simulated-hold",
+         "waterfall", "waterfall-first", "waterfall-all", "waterfall-hold",
+         "waterfall-no-sync", "waterfall-4ch", "licenses")
 W, H = 720, 1280
 
 

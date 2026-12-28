@@ -22,7 +22,8 @@
 #define TAG "video_ppa"
 enum {
     PANEL_BYTES = PANEL_W * PANEL_H * 2, PREVIEW_BYTES = DISPLAY_W * DISPLAY_H * 2,
-    SIDE_BYTES = PANEL_W * BAR * 2, SOURCE_BYTES = VIDEO_YUV420
+    SIDE_BYTES = PANEL_W * BAR * 2, SOURCE_BYTES = VIDEO_YUV420,
+    LCD_PAGES = 4
 };
 /* Non-square source samples have a 5:8 width/height ratio. The PPA
  * applies it as part of scaling. Only WIDE intentionally stretches. */
@@ -33,17 +34,15 @@ _Static_assert(PANEL_W == LANDSCAPE_H && LANDSCAPE_W * 3 == LANDSCAPE_H * 4,
 _Static_assert(SIDE_BYTES % 128 == 0 && PREVIEW_BYTES % 128 == 0 &&
                SOURCE_BYTES % 128 == 0, "PPA requires cache-line aligned windows");
 
-/* After the startup probe only DMA2D and PPA write the three LCD pages.
- * LVGL and PPA share FB0 in portrait. Landscape uses all three pages;
- * never overwrite the one currently being scanned or the queued one. */
+/* FB0 stays a complete portrait dashboard. FB1..3 rotate in landscape.
+ * No shadow copy or full-screen DMA restore competes with PARLIO on return.
+ * After the startup probe only DMA2D and PPA write these pages. */
 esp_lcd_panel_handle_t bench_lcd_panel;
 static ppa_client_handle_t ppa, fill;
 static uint8_t *src; /* packed 4:2:0 for the probe and signal-loss caption */
-static uint16_t *fb[3], *preview;
+static uint16_t *fb[LCD_PAGES], *preview;
 static unsigned next_page = 1;
-static uint16_t *dashboard;
-static atomic_bool restoring;
-static bool dirty_side[3], no_signal;
+static bool dirty_side[LCD_PAGES], no_signal;
 static video_layout_t layout;
 static atomic_bool tile_busy, tile_in_view;
 static SemaphoreHandle_t viewport;
@@ -77,13 +76,13 @@ static int64_t begin_us;
 static uint32_t us(void) { return (uint32_t)esp_timer_get_time(); }
 
 /* The BSP uses DMA2D to submit LVGL tiles. Skip cache maintenance only
- * for the exclusively DMA-owned LCD pages, never for the CPU shadow. */
+ * for the exclusively DMA-owned LCD pages, never for CPU draw buffers. */
 esp_err_t tab5_display_msync(void *addr, size_t bytes, int flags)
 {
     const size_t chunk = 8192;
     uint8_t *p = addr;
     if (dma_pages && bytes <= PANEL_BYTES && !(flags & ESP_CACHE_MSYNC_FLAG_TYPE_INST)) {
-        for (unsigned i = 0; i <= 2; ++i) {
+        for (unsigned i = 0; i < LCD_PAGES; ++i) {
             uintptr_t offset = (uintptr_t)p - (uintptr_t)fb[i];
             if (offset <= PANEL_BYTES - bytes) return ESP_OK;
         }
@@ -120,13 +119,12 @@ static void IRAM_ATTR completed(video_layout_t mode)
     portEXIT_CRITICAL_ISR(&stats_lock);
 }
 
-/* The driver also calls this synchronously on page selection. Restore
- * and LVGL never overlap, and only LVGL can acknowledge a tile flush. */
+/* The driver also calls this synchronously on page selection. Only an
+ * actual LVGL transfer can acknowledge a tile flush. */
 static bool IRAM_ATTR color_done(esp_lcd_panel_handle_t panel,
                                  esp_lcd_dpi_panel_event_data_t *e, void *ctx)
 {
     BaseType_t wake = pdFALSE;
-    if (atomic_exchange(&restoring, false)) return false;
     if (atomic_load(&tile_busy)) {
         if (atomic_exchange(&tile_in_view, false))
             xSemaphoreGiveFromISR(viewport, &wake);
@@ -147,17 +145,6 @@ static bool IRAM_ATTR scan_done(esp_lcd_panel_handle_t panel,
     return false;
 }
 
-static esp_err_t wait_restore(void)
-{
-    if (!atomic_load(&restoring)) return ESP_OK;
-    uint32_t start = us();
-    while (atomic_load(&restoring)) {
-        if (us() - start > 100000) return ESP_ERR_TIMEOUT;
-        vTaskDelay(1);
-    }
-    return ESP_OK;
-}
-
 /* A status label outside the live video rectangle can update while the
  * PPA runs. Only tiles overlapping video need to wait for that job. */
 static void panel_flush(lv_display_t *display, const lv_area_t *a, uint8_t *data)
@@ -166,17 +153,6 @@ static void panel_flush(lv_display_t *display, const lv_area_t *a, uint8_t *data
         lv_display_flush_ready(display);
         return;
     }
-    if (wait_restore() != ESP_OK) {
-        lv_display_flush_ready(display);
-        ESP_LOGE(TAG, "UI restore timeout");
-        return;
-    }
-    /* Keep only the UI in the shadow. The next fresh video frame fills
-     * the viewport. No CPU page copies on a change of orientation. */
-    unsigned width = a->x2 - a->x1 + 1;
-    uint16_t *p = dashboard + a->y1 * PANEL_W + a->x1;
-    for (int i = 0; i <= a->y2 - a->y1; ++i)
-        memcpy(p + i * PANEL_W, data + i * width * 2, width * 2);
     bool overlaps = a->y2 >= PREVIEW_Y && a->y1 < PREVIEW_Y + DISPLAY_H &&
                     a->x2 >= PREVIEW_X && a->x1 < PREVIEW_X + DISPLAY_W;
     if (overlaps) xSemaphoreTake(viewport, portMAX_DELAY);
@@ -195,7 +171,7 @@ static void panel_flush(lv_display_t *display, const lv_area_t *a, uint8_t *data
 static esp_err_t idle(void)
 {
     uint32_t then = us();
-    while (atomic_load(&restoring) || atomic_load(&tile_busy) ||
+    while (atomic_load(&tile_busy) ||
            (flip_pending && atomic_load(&scans) == flip_scan)) {
         if (us() - then > 60000) return ESP_ERR_TIMEOUT;
         vTaskDelay(1);
@@ -222,16 +198,18 @@ esp_err_t display_set_layout(video_layout_t requested)
     if (requested == layout) return ESP_OK;
     ESP_RETURN_ON_ERROR(idle(), TAG, "DPI not idle");
     if (requested == VIEW_PANEL) {
+        /* If RF disappeared in landscape, never reveal the old camera
+         * image behind the NO SYNC label. LVGL repaints the caption. */
+        if (no_signal) {
+            ppa_fill_oper_config_t clear = {
+                .out = {.buffer=fb[0], .buffer_size=PANEL_BYTES, .pic_w=PANEL_W, .pic_h=PANEL_H,
+                        .block_offset_x=PREVIEW_X, .block_offset_y=PREVIEW_Y, .fill_cm=PPA_FILL_COLOR_MODE_RGB565},
+                .fill_block_w=DISPLAY_W, .fill_block_h=DISPLAY_H, .mode=PPA_TRANS_MODE_BLOCKING
+            };
+            ESP_RETURN_ON_ERROR(ppa_do_fill(fill, &clear), TAG, "clear stale preview");
+        }
         ESP_RETURN_ON_ERROR(select_page(0, false), TAG, "select UI");
-        /* Reconstruct the UI by DMA while the next field is decoded.
-         * The rendering task and the next LVGL tile both wait for it. */
-        atomic_store(&restoring, true);
-        esp_err_t err = esp_lcd_panel_draw_bitmap(bench_lcd_panel, 0, 0, PANEL_W, PANEL_H, dashboard);
-        if (err != ESP_OK) atomic_store(&restoring, false);
-        ESP_RETURN_ON_ERROR(err, TAG, "restore UI");
         next_page = 1;
-    } else if (layout == VIEW_PANEL) {
-        dirty_side[0] = true;
     }
     layout = requested;
     timing[layout].last = 0;
@@ -307,7 +285,6 @@ esp_err_t display_render(const uint8_t *packed, uint16_t *portrait, const video_
     if (layout == VIEW_FIT && dirty_side[next_page])
         ESP_RETURN_ON_ERROR(black_bars(next_page), TAG, "clear bars");
     bool direct = !full && !portrait;
-    if (direct) ESP_RETURN_ON_ERROR(wait_restore(), TAG, "UI pending");
     if (direct && xSemaphoreTake(viewport, pdMS_TO_TICKS(100)) != pdTRUE) return ESP_ERR_TIMEOUT;
     uint32_t then = us();
     esp_err_t err = scale(layout, full ? fb[next_page] : portrait, packed);
@@ -320,7 +297,7 @@ esp_err_t display_render(const uint8_t *packed, uint16_t *portrait, const video_
         ESP_RETURN_ON_ERROR(idle(), TAG, "frame timeout");
         dirty_side[next_page] = layout == VIEW_WIDE;
         ESP_RETURN_ON_ERROR(select_page(next_page, count), TAG, "present");
-        next_page = (next_page + 1) % 3;
+        if (++next_page == LCD_PAGES) next_page = 1;
     }
     no_signal = false;
     if (count && direct) completed(VIEW_PANEL);
@@ -517,16 +494,20 @@ esp_err_t display_ppa_init(lv_display_t *display)
                         lv_display_get_vertical_resolution(display) == PANEL_H &&
                         lv_display_get_color_format(display) == LV_COLOR_FORMAT_RGB565,
                         ESP_ERR_INVALID_STATE, TAG, "need 720x1280 RGB565");
-    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_get_frame_buffer(bench_lcd_panel, 3,
-                        (void **)&fb[0], (void **)&fb[1], (void **)&fb[2]), TAG, "FB");
+    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_get_frame_buffer(bench_lcd_panel, LCD_PAGES,
+                        (void **)&fb[0], (void **)&fb[1], (void **)&fb[2], (void **)&fb[3],
+                        (void **)NULL), TAG, "FB");
+    for (unsigned i = 0; i < LCD_PAGES; ++i) {
+        ESP_RETURN_ON_FALSE(fb[i] && esp_ptr_external_ram(fb[i]), ESP_ERR_INVALID_STATE, TAG, "LCD page");
+        for (unsigned j=0; j<i; ++j)
+            ESP_RETURN_ON_FALSE(fb[i] != fb[j], ESP_ERR_INVALID_STATE, TAG, "duplicate LCD page");
+    }
     int caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     src = heap_caps_aligned_alloc(128, SOURCE_BYTES, caps);
     preview = heap_caps_aligned_alloc(128, PREVIEW_BYTES, caps);
-    dashboard = heap_caps_aligned_alloc(128, PANEL_BYTES, caps);
     viewport = xSemaphoreCreateBinary();
-    ESP_RETURN_ON_FALSE(src && preview && dashboard && viewport, ESP_ERR_NO_MEM, TAG, "display buffers");
+    ESP_RETURN_ON_FALSE(src && preview && viewport, ESP_ERR_NO_MEM, TAG, "display buffers");
     xSemaphoreGive(viewport);
-    memset(dashboard, 0, PANEL_BYTES);
 
     ppa_client_config_t config = {
         .oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 1,
@@ -541,11 +522,13 @@ esp_err_t display_ppa_init(lv_display_t *display)
     ESP_RETURN_ON_ERROR(check_image(VIEW_WIDE, fb[2]), TAG, "wide");
     ESP_RETURN_ON_ERROR(black_bars(2), TAG, "clear after wide");
     ESP_RETURN_ON_ERROR(check_image(VIEW_FIT, fb[2]), TAG, "wide to 4:3");
-    for (unsigned i = 0; i <= 2; ++i) {
+    ESP_RETURN_ON_ERROR(check_image(VIEW_FIT, fb[3]), TAG, "third landscape page");
+    for (unsigned i = 0; i < LCD_PAGES; ++i) {
         ESP_RETURN_ON_ERROR(tab5_display_msync(fb[i], PANEL_BYTES, ESP_CACHE_MSYNC_FLAG_DIR_C2M |
                             ESP_CACHE_MSYNC_FLAG_INVALIDATE), TAG, "release video pages");
     }
     dma_pages = true;
+    printf("TAB5_DISPLAY pages=%d portrait=0 landscape=1,2,3 restore_bytes=0\n", LCD_PAGES);
     esp_lcd_dpi_panel_event_callbacks_t cbs = {
         .on_color_trans_done = color_done, .on_refresh_done = scan_done
     };

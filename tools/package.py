@@ -48,10 +48,15 @@ def main():
     common = {}
     for file in ["README.md", "README.ja.md", "LICENSE", "CHANGELOG.md",
                  "docs/hardware.md", "docs/build.md", "docs/benchmarks.md",
+                 # The two public prototype images and the short B1 log are
+                 # explicit exceptions. Never sweep a lab directory for media.
+                 "docs/first-video.ja.md", "docs/first-video/mac-b1-field.png",
+                 "docs/first-video/tab5-b1-48.jpg", "docs/first-video/usb-b1.log.txt",
                  "TECHNICAL.md", "PERFORMANCE.md", "c5/README.md", "flash.ps1", "tools/flash.py",
                  "tools/video_rate.py", "dependencies.lock"]:
         common[file] = (ROOT / file).read_bytes()
     for license_name in ("Apache-2.0.txt", "C5VRX-GPL-3.0.txt", "CC0-1.0.txt",
+                         "ESP-IDF-NOTICES.txt", "COPYING.NEWLIB", "COPYING.RUNTIME",
                          "LVGL-MIT.txt", "OFL.txt", "THIRD_PARTY.md"):
         path = "licenses/" + license_name
         common[path] = (ROOT / path).read_bytes()

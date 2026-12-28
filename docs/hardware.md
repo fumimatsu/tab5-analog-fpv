@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Printable diagram in English and Japanese](wiring.pdf) · [日本語](../README.ja.md)
 
-The XIAO sends six parallel digital outputs and a clock to the Tab5. The eight wires below include a common ground. The USB data cable provides power from the Tab5 and carries control messages in both directions.
+The XIAO sends six parallel digital outputs and a clock to the Tab5. The eight wires below include a common ground. The USB data cable provides power from the Tab5 and carries control messages in both directions. The diagram was drawn for v0.7.0 and the same eight connections apply to v0.9.1.
 
 **Prepare each board separately.** Enable the C5 receiver's **Clock Pin D10** option and power-cycle it. Confirm the Tab5 app starts on its own, tap STOP, then remove USB, external power and both batteries before connecting or changing any wiring. Do not use the old PitScope firmware with this harness.
 

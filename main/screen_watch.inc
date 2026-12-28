@@ -2,7 +2,7 @@
  * shared. History is stored by the receiver. LVGL reads only this snapshot. */
 static lv_obj_t *watch_page, *watch_head, *watch_power, *watch_state, *watch_help;
 static lv_obj_t *watch_tip, *watch_rate, *watch_age, *watch_mode, *watch_setup;
-static lv_obj_t *auto_key, *monitor_key, *home_key;
+static lv_obj_t *auto_key, *monitor_key, *wf_key, *home_key;
 static lv_obj_t *editor, *editor_note, *editor_slot[4], *editor_channel[W4_CHANNELS], *editor_save;
 static const uint32_t trace_color[4] = {0x52e7d1, 0x75baff, 0xffbc61, 0xe49bf7};
 typedef struct {
@@ -52,6 +52,9 @@ static void chip_color(lv_obj_t *o, uint32_t bg, uint32_t fg)
         lv_obj_set_style_text_color(l, lv_color_hex(fg), 0);
 }
 
+#include "screen_start.inc"
+#include "screen_waterfall.inc"
+
 static void build_watch(lv_obj_t *base)
 {
     watch_page = box(base,0,0,720,1147,0,BG);
@@ -87,6 +90,7 @@ static void build_watch(lv_obj_t *base)
     }
     auto_key = chip(watch_page, KEY_WATCH,24,1004,202,120,FONT(28),"AUTO");
     monitor_key = chip(watch_page, KEY_MONITOR,240,1004,268,120,FONT(24),"4CH MONITOR");
+    wf_key = chip(watch_page, KEY_WF,522,1004,174,120,FONT(22),"WATERFALL");
     watch_setup = chip(watch_page, KEY_EDIT,522,1004,174,120,&ui_ja,"局の設定");
     home_key = chip(base, KEY_HOME,250,1158,220,96,FONT(22),"4CH WATCH");
     visible(home_key,false);
@@ -111,6 +115,7 @@ static void build_editor(lv_obj_t *base)
     chip(editor,KEY_CANCEL,24,1144,213,106,&ui_ja,"戻る");
     chip(editor,KEY_DEFAULTS,250,1144,213,106,&ui_ja,"初期の４局");
     editor_save = chip(editor,KEY_SAVE,476,1144,220,106,&ui_ja,"保存");
+    build_credits(editor);
 }
 
 static void refresh_editor(const watch_t *w)
@@ -162,11 +167,19 @@ static void watch_refresh(const bench_t *b, bool powered, bool small)
     bool scan = b->phase == WATCHING;
     bool pinned = w->mode == WATCH_FIXED;
     bool monitor = w->mode == WATCH_MONITOR;
-    visible(watch_head,!small);
-    visible(watch_age,small);
-    visible(watch_mode,small);
-    visible(watch_rate,!small);
-    visible(watch_tip,!small);
+    bool wf = active && w->mode == WATCH_WATERFALL;
+    visible(wf_key,active);
+    refresh_waterfall(b,wf,small);
+    update(lv_obj_get_child(wf_key,0),wf && !small ? BG : WHITE,"%s",
+           wf && small ? "BACK / WF" : "WATERFALL");
+    chip_color(wf_key,wf && !small ? ACCENT : PANEL,wf && !small ? BG : WHITE);
+    visible(watch_head,!small && !wf);
+    visible(watch_age,small && !wf);
+    visible(watch_mode,small && !wf);
+    bool booting = b->phase==POWER_WAIT || b->phase==CONNECT || (b->phase==IDENTIFY && !small);
+    visible(watch_rate,!small && !wf && !booting);
+    visible(watch_help,!booting);
+    visible(watch_tip,!small && !wf);
     visible(watch_setup,!active);
     update(watch_power, powered ? AMBER : MUTED, "USB-A   %s", powered ? "ON" : "OFF");
     bool adjusting = w->busy || w->deferrals;
@@ -222,11 +235,13 @@ static void watch_refresh(const bench_t *b, bool powered, bool small)
         monitor ? "信号の強さを表示中。映像に自動で切り替えません。\n局をタップすると、その局に固定します。" :
         "２周続けて映像を検出した局の同期を確認します。\n複数の局があるときは表示順に選びます。";
     update(watch_tip, failed ? AMBER : WHITE, "%s",tip);
-    static int was_small = -1, was_active = -1;
+    static int was_small = -1;
     static unsigned displayed_round = UINT32_MAX;
     bool refresh = displayed_round != w->rounds || was_small != (int)small;
     for (unsigned i = 0; i < W4_SLOTS; ++i) {
         card_t *c = &cards[i];
+        visible(c->panel,!wf);
+        if (wf) continue;
         if (was_small != (int)small) {
             lv_obj_set_pos(c->panel,24+(i%2)*344,(small ? 700 : 213)+(i/2)*(small ? 143 : 299));
             lv_obj_set_height(c->panel, small ? 132 : 283);
@@ -249,14 +264,8 @@ static void watch_refresh(const bench_t *b, bool powered, bool small)
                    candidate ? "CHECKING" : "SIGNAL LEVEL");
         if (refresh) card_trace(c,w,i,small);
     }
-    was_small = small;
+    was_small = wf ? -1 : (int)small;
     displayed_round = w->rounds;
-    if (was_active != (int)active) {
-        lv_obj_set_width(auto_key,active ? 290 : 202);
-        lv_obj_set_x(monitor_key,active ? 330 : 240);
-        lv_obj_set_width(monitor_key,active ? 366 : 268);
-        was_active = active;
-    }
     chip_color(auto_key,!active || w->mode == WATCH_AUTO ? ACCENT : PANEL,
                !active || w->mode == WATCH_AUTO ? BG : WHITE);
     chip_color(monitor_key,active && monitor ? ACCENT : PANEL,active && monitor ? BG : WHITE);

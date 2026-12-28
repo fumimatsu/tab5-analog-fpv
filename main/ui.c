@@ -93,12 +93,12 @@ esp_err_t ui_set_layout(video_layout_t requested)
     esp_err_t err = display_set_layout(requested);
     if (err == ESP_OK) {
         layout = requested;
-        /* The touch shield has no pixels. The display driver restores
-         * the dashboard from LVGL tiles when returning to portrait. */
+        /* The touch shield has no pixels. FB0 still holds the dashboard. */
         lv_display_t *display = lv_display_get_default();
         lv_display_enable_invalidation(display, false);
         screen_landscape(layout != VIEW_PANEL);
         lv_display_enable_invalidation(display, true);
+        if (layout == VIEW_PANEL) screen_returned();
     }
     bsp_display_unlock();
     return err;

@@ -15,7 +15,7 @@ from fontTools import subset
 source = Path(sys.argv[1] if len(sys.argv) > 1 else "C:/Windows/Fonts/NotoSansJP-VF.ttf")
 font = TTFont(source)
 text = "\n".join((ROOT / "main" / name).read_text(encoding="utf-8")
-                 for name in ("screen.c", "screen_watch.inc"))
+                 for name in ("screen.c", "screen_watch.inc", "screen_start.inc", "screen_waterfall.inc"))
 symbols = "".join(sorted(set(re.findall(r"[^\x00-\x7f]", text))))
 chars = "".join(chr(i) for i in range(32, 127)) + symbols
 if not set(map(ord, chars)).issubset(font.getBestCmap()):

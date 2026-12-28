@@ -294,6 +294,20 @@ static void monitor_paths(void)
     CHECK(bench_tick(&b, now, &beat, NULL) == NO_ACTION && b.monitor.rf_video);
     CHECK(b.monitor.strength == 61);
     bench_t saved = b;
+    CHECK(b.monitor.rf_count==1 && b.monitor.rf[0]==61);
+    CHECK(bench_tick(&b,now+5,NULL,NULL)==NO_ACTION && b.monitor.rf_count==1);
+    c5_message_t level=beat;
+    for (int i=0;i<=LIVE_RF_SAMPLES;++i) {
+        level.signal=i;
+        CHECK(bench_tick(&b,now+10+i,&level,NULL)==NO_ACTION);
+    }
+    CHECK(b.monitor.rf_count==LIVE_RF_SAMPLES && b.monitor.rf[0]==1);
+    CHECK(b.monitor.rf[LIVE_RF_SAMPLES-1]==LIVE_RF_SAMPLES);
+    level.signal=101;
+    CHECK(bench_tick(&b,now+50,&level,NULL)==NO_ACTION && b.monitor.strength==LIVE_RF_SAMPLES);
+    CHECK(bench_tick(&b,now+50+LIVE_RF_TIMEOUT_MS,NULL,NULL)==NO_ACTION);
+    CHECK(!b.monitor.rf_count && !b.monitor.last_beat && !b.monitor.strength);
+    b=saved;
     beat.menu = true;
     CHECK(bench_tick(&b, now, &beat, NULL) == NO_ACTION && b.fault == WRONG_SOURCE);
     b = saved;

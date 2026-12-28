@@ -94,7 +94,7 @@ static void wrapped(unsigned split, const video_measure_t *ref)
 
 /* Drive AUTO from a sweep through the real 40 MS/s staging and decoder.
  * Stop the source in WIDE, then check that the receiver scans again. */
-static void watch_stream(bool pal)
+static void watch_stream(bool pal, bool waterfall)
 {
     uint8_t id[W4_SLOTS];
     watch_defaults(id);
@@ -102,7 +102,7 @@ static void watch_stream(bool pal)
     bench_begin(&b,0);
     b.mode = VIEW_LIVE;
     b.usb = true;
-    watch_begin(&b.watch,id,KEY_WATCH);
+    watch_begin(&b.watch,id,waterfall ? KEY_WF_PAGE+1 : KEY_WATCH);
     c5_message_t m = {.kind=C5_STATUS, .watch4=true, .clock_ok=true, .version=W4_VERSION};
     watch_name(id[1],m.channel);
     m.freq = watch_mhz(id[1]);
@@ -112,20 +112,35 @@ static void watch_stream(bool pal)
     CHECK(bench_tick(&b,1820,NULL,NULL) == SEND_WATCH);
     c5_message_t sweep = {.kind=C5_WATCH};
     sweep.report.count = W4_SLOTS;
-    for (int i = 0; i < W4_SLOTS; ++i) {
-        sweep.report.item[i] = (w4_item_t){.id=id[i], .mhz=(uint16_t)watch_mhz(id[i]),
-            .level=i==1 ? 59 : 0, .confidence=i==1 ? 70 : 3};
-    }
     for (int r = 0; r < 2; ++r) {
+        for (int i = 0; i < W4_SLOTS; ++i) {
+            unsigned ch = waterfall ? r*4+i : id[i];
+            sweep.report.item[i] = (w4_item_t){.id=ch, .mhz=(uint16_t)watch_mhz(ch),
+                .level=i==1 ? 59 : 0, .confidence=i==1 ? 70 : 3};
+        }
         sweep.report.seq = b.watch.seq;
         CHECK(bench_tick(&b,2200+400*r,&sweep,NULL) == SEND_WATCH);
-        CHECK(b.watch.tuning == (r == 1));
+        CHECK(b.watch.tuning == (!waterfall && r == 1));
     }
-    CHECK(b.watch.target == 1);
+    int selected=1;
+    if (waterfall) {
+        /* Tap R8 while the first half of the next row is in flight. */
+        CHECK(b.watch.wf.used==1 && watch_choose(&b.watch,KEY_WF_TUNE+W4_CHANNELS+7));
+        sweep.report.seq=b.watch.seq;
+        for (int i=0;i<4;++i) {
+            sweep.report.item[i].id=i;
+            sweep.report.item[i].mhz=watch_mhz(i);
+        }
+        CHECK(bench_tick(&b,2620,&sweep,NULL)==SEND_WATCH);
+        selected=W4_SLOTS+7;
+        watch_name(7,m.channel);
+        m.freq=watch_mhz(7);
+    }
+    CHECK(b.watch.tuning && b.watch.target==selected);
     sweep.report.seq = b.watch.seq;
     sweep.report.count = 1;
-    sweep.report.item[0] = sweep.report.item[1];
-    CHECK(bench_tick(&b,2650,&sweep,NULL) == ASK_STATUS && b.watch.selected == 1);
+    sweep.report.item[0] = waterfall ? (w4_item_t){.id=7,.mhz=5917} : sweep.report.item[1];
+    CHECK(bench_tick(&b,2650,&sweep,NULL) == ASK_STATUS && b.watch.selected == selected);
     CHECK(bench_tick(&b,2670,&m,NULL) == NO_ACTION && b.phase == VIDEO_SOURCE);
     c5_message_t src = {.kind=C5_OUTPUT, .live=true};
     CHECK(bench_tick(&b,2680,&src,NULL) == NO_ACTION);
@@ -150,10 +165,14 @@ static void watch_stream(bool pal)
             if (stats->displayed == 5) CHECK(bench_view(&b,'f') && b.layout == VIEW_FIT);
             if (stats->displayed == 15) CHECK(bench_view(&b,'z') && b.layout == VIEW_WIDE);
         }
+        if (waterfall && n==1150) {
+            CHECK(b.watch.wf.used==1 && !stats->locked && watch_choose(&b.watch,KEY_WF));
+        }
         if (watch_release(&b.watch,now,stats->locked,stats->last_frame)) {
             CHECK(b.watch.seen && b.layout == VIEW_WIDE && stats->lost == 1);
             CHECK(stats->displayed >= (pal ? 50u : 60u) && stats->displayed == stats->colors);
-            CHECK(now-stats->last_frame >= 420 && now-stats->last_frame <= 422);
+            if (waterfall) CHECK(n==1150);
+            else CHECK(now-stats->last_frame >= 420 && now-stats->last_frame <= 422);
             watch_resume(&b.watch,now);
             CHECK(watch_poll(&b.watch,now,NULL) == WATCH_SEND);
             CHECK(!b.watch.tuning && !b.watch.seen && b.watch.selected < 0);
@@ -300,7 +319,8 @@ int main(int argc, char **argv)
         verify(pal,-22,1,0,2);
         verify(pal,0,1,2,1);
         fine_detail(pal);
-        watch_stream(pal);
+        watch_stream(pal,false);
+        watch_stream(pal,true);
     }
     return 0;
 }

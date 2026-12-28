@@ -34,12 +34,12 @@ def patch_bsp(data: bytes) -> bytes:
     change("write_buf[0] = PI4IO_REG_PULL_SEL;\n    write_buf[1] = 0b10111001;",
            "write_buf[0] = PI4IO_REG_PULL_SEL;\n    write_buf[1] = 0b10110001;")
     change("write_buf[1] = 0b00001001;", "write_buf[1] = 0b00000001; // keep USB-A off")
-    # Preserve FB0 for LVGL. The two landscape buffers are never shared with
+    # Preserve FB0 for LVGL. The three landscape buffers are never shared with
     # its tile DMA. Handle both panel initializers in this pinned revision.
     fb = ".num_fbs            = 1,"
     if text.count(fb) != 2:
         raise ValueError("Unexpected DPI frame buffer configuration")
-    text = text.replace(fb, ".num_fbs            = 3,")
+    text = text.replace(fb, ".num_fbs            = 4,")
     change("    /* Add LCD screen */\n    ESP_LOGD(TAG, \"Add LCD screen\");",
            "    extern esp_lcd_panel_handle_t bench_lcd_panel;\n"
            "    bench_lcd_panel = lcd_panels.panel;")

@@ -65,7 +65,7 @@ void bench_prepare(bench_t *b, int key, const uint8_t *ids, watch_config_t confi
     uint8_t saved[W4_SLOTS];
     memcpy(saved, ids, sizeof(saved));
     bench_begin(b, now);
-    if (key == KEY_WATCH || key == KEY_MONITOR || (key >= KEY_PIN && key < KEY_PIN + W4_SLOTS))
+    if (watch_key(key))
         watch_begin(&b->watch, saved, key);
     else memcpy(b->watch.id, saved, sizeof(saved));
     b->watch.config = config;
@@ -102,11 +102,7 @@ int bench_restart_key(const bench_t *b, bool manual)
         }
     }
     if (!b->watch.enabled) return 'L';
-    if (b->watch.mode == WATCH_FIXED) {
-        if (b->watch.pin < 0 || b->watch.pin >= W4_SLOTS) return 0;
-        return KEY_PIN + b->watch.pin;
-    }
-    return b->watch.mode == WATCH_MONITOR ? KEY_MONITOR : KEY_WATCH;
+    return watch_resume_key(&b->watch);
 }
 
 void bench_fail(bench_t *b, fault_t reason)
@@ -192,7 +188,7 @@ static action_t status(bench_t *b, uint32_t now, const c5_message_t *msg)
                 b->phase = WATCHING;
                 return NO_ACTION;
             }
-            if (watch_mhz(b->watch.id[b->watch.selected]) != b->freq) {
+            if (watch_mhz(watch_channel(&b->watch,b->watch.selected)) != b->freq) {
                 bench_fail(b, TUNE_FAILED);
                 return NO_ACTION;
             }
@@ -288,6 +284,12 @@ action_t bench_tick(bench_t *b, uint32_t now, const c5_message_t *msg, const rx_
     if (!bench_active(b)) return NO_ACTION;
     watch_t *w = &b->watch;
     if (w->enabled) w->now = now;
+    monitor_stats_t *m = &b->monitor;
+    if ((m->rf_count || m->last_beat) && now-m->last_beat > LIVE_RF_TIMEOUT_MS) {
+        m->last_beat = m->rf_count = 0;
+        m->rf_video = false;
+        m->strength = 0;
+    }
     if (b->phase == POWER_WAIT) {
         if (!reached(now, b->deadline)) return NO_ACTION;
         b->phase = CONNECT;
@@ -298,7 +300,10 @@ action_t bench_tick(bench_t *b, uint32_t now, const c5_message_t *msg, const rx_
     if (b->recovery_cause != NONE && now - b->powered_at >= C5_REARM_MS) {
         /* Time alone must not rearm a stuck receiver. Require a recent
          * sweep or a fresh C5 heartbeat with a running sample stream. */
-        if ((b->phase == WATCHING && w->rounds && now - w->last_round < 1500) ||
+        bool recent = w->mode == WATCH_WATERFALL ?
+            w->wf.batches && now - w->wf.updated < 1500 :
+            w->rounds && now - w->last_round < 1500;
+        if ((b->phase == WATCHING && recent) ||
             (b->phase == MEASURE && b->monitor.last_beat &&
              now - b->monitor.last_beat < 6000 && b->rx.samples >= SAMPLE_HZ))
             b->recovery_cause = NONE;
@@ -323,7 +328,7 @@ action_t bench_tick(bench_t *b, uint32_t now, const c5_message_t *msg, const rx_
         case WATCH_LOCK:
             /* Confirm the actual RF channel, clock and video source through
              * a fresh T, independent of the temporary tuning ACK. */
-            watch_name(w->id[w->selected], b->expected);
+            watch_name(watch_channel(w,w->selected), b->expected);
             b->phase = IDENTIFY;
             b->deadline = now + 3000;
             b->next_poll = now + 1200;
@@ -356,9 +361,18 @@ action_t bench_tick(bench_t *b, uint32_t now, const c5_message_t *msg, const rx_
                 bench_fail(b, WRONG_SOURCE);
                 return NO_ACTION;
             }
-            b->monitor.last_beat = now;
-            b->monitor.strength = msg->signal;
-            b->monitor.rf_video = msg->video;
+            /* Only distinct, channel-checked reports advance the RF plot.
+             * The screen and video loops run much faster than C5 STATUS. */
+            if (msg->signal >= 0 && msg->signal <= 100) {
+                m->last_beat = now;
+                m->strength = msg->signal;
+                m->rf_video = msg->video;
+                if (m->rf_count == LIVE_RF_SAMPLES) {
+                    memmove(m->rf,m->rf+1,LIVE_RF_SAMPLES-1);
+                    --m->rf_count;
+                }
+                m->rf[m->rf_count++] = (uint8_t)msg->signal;
+            }
         } else if (msg->kind == C5_OUTPUT && b->phase == VIDEO_SOURCE) {
             if ((b->mode == VIEW_LIVE && !msg->live) || (b->mode == VIEW_DAC && !msg->menu)) {
                 bench_fail(b, WRONG_SOURCE);

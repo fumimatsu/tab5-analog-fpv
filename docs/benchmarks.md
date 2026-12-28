@@ -2,7 +2,69 @@
 
 [Home](../README.md) · [Detailed Japanese lab notes](../TECHNICAL.md) · [Measurement tool](../tools/video_rate.py)
 
-The table summarizes **previous hardware runs**. The Tab5 app and C5 firmware revisions matter. No camera-to-panel latency measurement is available. These figures describe display updates during continuous intervals. Reacquisition and layout changes are excluded.
+The Tab5 app and C5 firmware revisions matter. No camera-to-panel latency measurement is available. Display rates cover continuous update intervals. Reacquisition and layout changes are excluded.
+
+## Progressive ALL and portrait return · Tab5 v0.9.1 with WATCH4 5.0.633-watch.3
+
+The Tab5 application matched all 1,265,696 bytes read back from flash. The C5, its wiring, and the four saved channels stayed the same. The display now reserves one page for portrait and cycles through three other pages in landscape. Returning to the portrait controls avoids a 1,843,200-byte screen restore.
+
+### How soon are the readings available?
+
+Before the operator selected E1, the receiver completed nine ALL sweeps. Every sweep reported all twelve groups in order. The first group contains R1–R4. Channels farther down the screen must wait for their own group. The table uses device time from the first request in each sweep. For comparison, the Mac received the first group 671 ms after sending `WF ALL` in this run.
+
+| Interval | Samples | Median | Range |
+|---|---:|---:|---:|
+| First four in ALL | 9 | 529 ms | 143–538 ms |
+| Each group of four | 108 | 531 ms | 143–1,530 ms |
+| All 48 | 9 | 5,851 ms | 5,255–6,728 ms |
+
+The UI now presents results as they arrive. The C5 still measures each channel once per sweep. In sweep ten, E1 reported a relative level of 46 and one video hit at 28/48. The operator selected it at 40/48. The display retained nine complete sweeps while tuned. Color sync followed the tune request after 1.028 s.
+
+In a separate run with the transmitter off, the initial AUTO request needed one retry after the C5 powered up. We then checked all eight filters with no further retries. All 312 groups arrived in order across 26 complete ALL sweeps, including two sweeps after the 24-row history filled. The first group took a median of 529 ms (143–538 ms). Full sweeps took a median of 5,593.5 ms (4,082–6,420 ms). AUTO resumed scanning the four saved slots afterward.
+
+### Camera and layout changes
+
+The operator confirmed visible camera video, the portrait status area and a smooth return from landscape. The first segment used E1 from ALL in portrait. AUTO then selected E1 again. The operator switched to landscape and back in that second segment. AUTO resumed scanning after signal loss.
+
+| E1 NTSC | Updates | Intervals | Active time | Mean rate | Longest interval |
+|---|---:|---:|---:|---:|---:|
+| Portrait, both segments | 1,007 | 1,004 | 16.759594 s | 59.91 fps | 43.79 ms |
+| Landscape 4:3, AUTO | 227 | 226 | 3.769290 s | 59.96 fps | 30.29 ms |
+
+The decoder classified 1,217 of 1,234 updates as color. Two estimated field misses occurred before the first layout change. The count stayed at two through the return to portrait. Peak queue depth was two. No video queue errors, DMA drops or bad EOFs were reported. The return call took 9.24 ms. This measures software execution inside `ui_set_layout`. It excludes touch response and LCD scanout. This short run included one return to portrait with a real camera.
+
+### Repeated returns with no transmitter
+
+The C5 monochrome DAC raster drove 4,172 updates over about 69.65 seconds. Ten changes went from 4:3 back to portrait. Four more visited both landscape modes before returning to portrait, alternating the order. The first four cycles used the same 2.8 s steps as the earlier test and the rest used 1.85 s steps.
+
+| C5 test raster | Updates | Active time | Mean rate | Longest interval |
+|---|---:|---:|---:|---:|
+| Portrait | 1,939 | 32.023539 s | 60.08 fps | 24.08 ms |
+| Landscape 4:3 | 1,790 | 29.548832 s | 60.10 fps | 30.29 ms |
+| Landscape stretched | 443 | 7.326646 s | 59.92 fps | 30.29 ms |
+
+The queue peaked at one, down from five in the previous raster test. No queue errors occurred in 14 returns, compared with one in four on v0.9.0. The median return call took 4.792 ms and the longest took 10.684 ms. No loss of sync, estimated field misses or DMA drops occurred during this test. Short active intervals can yield averages slightly above 60 fps.
+
+## Waterfall and live camera · Tab5 v0.9.0 with WATCH4 5.0.633-watch.3
+
+The ESP32-P4 rev. 1.3 ran the packaged v0.9.0 application after a byte-for-byte read-back check. The C5 firmware stayed unchanged. The sweep measurements below cover the first pass through the filters, ending when the operator tapped E1 in ALL.
+
+| Filter | Rows timed / completed | Median per row | Range |
+|---|---:|---:|---:|
+| Saved E2 / E1 / F3 / F5 | 25 / 27 | 483 ms | 143–541 ms |
+| R, A, B, E, F, L · 6 rows each | 36 / 36 | 984 ms | 617–1,076 ms |
+| ALL · 48 channels | 6 / 6 | 5,225.5 ms | 4,412–7,160 ms |
+
+Each distinct completed row in `TAB5_WF` contributes its last reported duration once. Two fast rows in 4CH finished between reports. Each ALL row requires twelve four-channel requests. The longest row included four BUSY responses. No request timed out during the sweeps.
+
+The operator selected E1 (5705 MHz) on the touchscreen and confirmed a live camera image in both layouts across two transmitter power cycles. The second test started in landscape via USB-C `FULL`. The waterfall stayed at six rows while tuned, including during signal loss. **BACK / WF** resumed ALL and rows seven through nine completed.
+
+| E1 NTSC | Updates | Intervals | Active time | Mean rate | Longest interval |
+|---|---:|---:|---:|---:|---:|
+| Portrait 640 × 480 | 1,125 | 1,122 | 18.779603 s | 59.75 fps | 76.61 ms |
+| Landscape 4:3 960 × 720 | 320 | 319 | 5.313344 s | 60.04 fps | 30.30 ms |
+
+The final `TAB5_RATE` counters track completed display updates. They cannot establish how many unique images the camera produced. The decoder classified 1,435 of 1,445 updates as color. Both signal losses coincided with the ends of the camera feeds. DMA drops and bad EOF counts were zero. A `VIDEO QUEUE` event occurred 35 ms after the return to portrait. The receiver recovered automatically. A separate C5 monochrome raster test reproduced this once in four returns to portrait, also 35 ms after the layout change.
 
 ## Tab5 v0.8.0 with WATCH4 5.0.633-watch.3
 
