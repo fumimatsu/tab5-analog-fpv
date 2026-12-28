@@ -1,0 +1,14 @@
+I (3553) fpv: status=C5 READY
+I (60904) fpv: touch start=1
+W (61620) cdc_acm: TX transfer timeout
+I (61634) fpv: status=USB ERROR
+W (62120) cdc_acm: TX transfer timeout
+I (64834) fpv: status=USB WAIT
+I (67290) fpv: status=C5 READY
+I (69743) fpv: touch start=1
+I (79007) fpv: status=VIDEO
+I (79117) fpv: B1 ms=1000 gain=30 blocks=313 lines=1634 lock=956 rows=950 fields=6 shown_q=3 bad=0 seq=0 usb=1
+I (82553) fpv: display refresh=91 flush=1588 internal=61871
+I (98553) fpv: display refresh=396 flush=7688 internal=61871
+I (99119) fpv: B1 ms=21002 gain=30 blocks=23947 lines=146133 lock=145455 rows=144071 fields=1205 shown_q=384 bad=0 seq=0 usb=1
+I (99619) fpv: status=NO VIDEO
