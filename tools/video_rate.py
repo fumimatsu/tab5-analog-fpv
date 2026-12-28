@@ -91,33 +91,51 @@ def outcome(lines):
     return result or "INCOMPLETE", power or "unknown", resets
 
 
-def session_rates(lines):
+def session_metrics(lines):
     """Return the last run's final per-layout measurements, if complete.
 
     STATUS can repeat the result. Clear old measurements on a new run,
     reboot or subsequent live video, including when the file is truncated.
     """
     run = None
-    results = {}
+    results, fields = {}, {}
     complete = False
     for line in lines:
         if re.search(r"\b(TAB5_BOOT|rst:|Guru Meditation)", line):
-            run, results, complete = None, {}, False
+            run, results, fields, complete = None, {}, {}, False
             continue
-        match = re.search(r"\bTAB5_(VIDEO|RATE|RESULT) (.*)", line)
+        match = re.search(r"\bTAB5_(START|VIDEO|FIELD|RATE|RESULT) (.*)", line)
         if not match:
             continue
         kind, data = match.groups()
         row = dict(re.findall(r"(\w+)=(\S+)", data))
         if not row.get("run"):
             continue
-        if row["run"] != run or (kind == "VIDEO" and row.get("lock") == "1"):
-            run, results, complete = row["run"], {}, False
+        if row["run"] != run or kind == "START" or (kind == "VIDEO" and row.get("lock") == "1"):
+            run, results, fields, complete = row["run"], {}, {}, False
         if kind == "RESULT":
             complete = row.get("mode") in ("LIVE", "DAC") and bool(row.get("result"))
-        if kind != "RATE" or row.get("layout") not in ("PANEL", "FIT", "WIDE"):
+        if row.get("layout") not in ("PANEL", "FIT", "WIDE"):
             continue
         try:
+            if kind == "FIELD":
+                n = int(row["n"])
+                stats = {}
+                for stage, prefix in (("decode", ""), ("ppa", "ppa_"),
+                                      ("sum", "sum_"), ("ready", "ready_")):
+                    avg, peak, over = (int(row[prefix+k]) for k in ("avg_us", "max_us", "over16"))
+                    if not (0 < n and 0 < avg <= peak and 0 <= over <= n
+                            and (over > 0) == (peak > 16000)):
+                        raise ValueError("invalid field duration")
+                    stats[stage] = (n, avg, peak, over)
+                # Each average is independently truncated to microseconds.
+                floor_sum = stats["decode"][1] + stats["ppa"][1]
+                if (0 <= stats["sum"][1] - floor_sum <= 1
+                        and all(a <= b for a, b in zip(stats["sum"], stats["ready"]))):
+                    fields[row["layout"]] = stats
+                continue
+            if kind != "RATE":
+                continue
             updates, intervals, us, reported = (int(row[k]) for k in
                                                  ("updates", "intervals", "active_us", "fps100"))
             if (0 < intervals < updates and us > 0
@@ -125,7 +143,12 @@ def session_rates(lines):
                 results[row["layout"]] = (updates, intervals, us)
         except (KeyError, ValueError):
             continue
-    return results if complete else {}
+    return (results, fields) if complete else ({}, {})
+
+
+def session_rates(lines):
+    """Final presentation rates without the optional decoder timings."""
+    return session_metrics(lines)[0]
 
 
 def main():
@@ -138,7 +161,7 @@ def main():
             source.seek(0)
             result, power, resets = outcome(source)
             source.seek(0)
-            rates = session_rates(source)
+            rates, fields = session_metrics(source)
         if not segments and not rates:
             print("No two locked samples in the same layout.")
         for start, end in segments:
@@ -154,6 +177,10 @@ def main():
         for mode, (updates, count, us) in rates.items():
             print(f"final {mode:5} {us / 1e6:7.3f} s {updates:5} updates "
                   f"{count * 1e6 / us:5.2f} fps ({count} intervals)")
+        for mode, stats in fields.items():
+            for stage, (n, avg, peak, over) in stats.items():
+                print(f"field {mode:5} {stage:6} avg={avg/1000:.3f} ms max={peak/1000:.3f} ms "
+                      f"over16={over}/{n}")
         print(f"last_result={result} power={power} resets_during_video={resets}")
 
 

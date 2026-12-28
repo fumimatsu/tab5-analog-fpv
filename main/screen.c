@@ -77,7 +77,7 @@ static const char *advice(const bench_t *b);
 static lv_obj_t *test_page, *view_page, *live_button, *restart_button;
 static lv_obj_t *view_title, *view_power, *station, *format, *picture, *empty;
 static lv_obj_t *lock_label, *source, *throughput, *pairs, *sync_info, *view_hint, *frames;
-static lv_image_dsc_t frame[2];
+static lv_image_dsc_t frame;
 static lv_obj_t *video_tap, *full_tap;
 
 /* LVGL continues to read touch in native portrait coordinates. The full
@@ -136,9 +136,9 @@ static void build_view(lv_obj_t *parent)
 
 /* Two caller-owned PSRAM buffers. LVGL reads the front buffer while the
  * application scales into the back buffer, then swaps under the BSP lock. */
-void screen_frame(unsigned slot, const uint16_t *pixels)
+void screen_frame(const uint16_t *pixels)
 {
-    lv_image_dsc_t *d = &frame[slot & 1];
+    lv_image_dsc_t *d = &frame;
     *d = (lv_image_dsc_t){
         .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
                     .w = DISPLAY_W, .h = DISPLAY_H, .stride = DISPLAY_W * 2 },
@@ -174,9 +174,15 @@ static void view_refresh(const bench_t *b, bool powered)
     else if (stopped) update(format, AMBER, "%s", show ? "LAST FRAME" : "STOPPED");
     else if (show) update(format, WHITE, "%s    %u.%u fps", pattern_name(m->signal.standard),
                           (unsigned)m->fps10 / 10, (unsigned)m->fps10 % 10);
-    else update(format, MUTED, "256 x 240");
+    else update(format, MUTED, "%u x %u", (unsigned)VIDEO_W, (unsigned)VIDEO_H);
     visible(video_tap, b->phase == MEASURE);
-    visible(picture, show);
+    /* PPA bypasses the LVGL image while locked. Invalidate its whole
+     * parent once on signal loss so the last live pixels disappear too. */
+    if (!show) {
+        visible(picture, false);
+        if (lv_obj_has_flag(empty, LV_OBJ_FLAG_HIDDEN))
+            lv_obj_invalidate(lv_obj_get_parent(picture));
+    }
     visible(empty, !show);
     const char *status = failed ? fault_name(b) :
                          stopped && m->menu_expired ? "MENU IDLE" : stopped ? "STOPPED" :

@@ -11,7 +11,6 @@
 static atomic_int tap;
 static bool ready;
 static video_layout_t layout;
-static unsigned next_frame;
 
 static void tapped(int key)
 {
@@ -72,25 +71,18 @@ esp_err_t ui_init(void)
     return bsp_display_brightness_set(18);
 }
 
-esp_err_t ui_show_frame(const uint8_t *packed, bool count)
+esp_err_t ui_show_frame(const uint8_t *packed, const video_timing_t *timing)
 {
     if (!ready) return ESP_ERR_INVALID_STATE;
-    uint16_t *out = display_portrait_buffer(next_frame);
-    esp_err_t err = display_render(packed, out, count);
-    if (err != ESP_OK || layout != VIEW_PANEL) return err;
+    /* During live video PPA owns the viewport, including portrait.
+     * Keep a separate RGB565 image only for a stopped LVGL screen. */
+    uint16_t *out = !timing && layout == VIEW_PANEL ? display_portrait_buffer() : NULL;
+    esp_err_t err = display_render(packed, out, timing);
+    if (err != ESP_OK || !out) return err;
     if (!bsp_display_lock(150)) return ESP_ERR_TIMEOUT;
-    /* Keep the image descriptor current for subsequent UI redraws, but
-     * send live pixels directly. The stopped frame still uses LVGL. */
-    lv_display_t *display = lv_display_get_default();
-    if (count) lv_display_enable_invalidation(display, false);
-    screen_frame(next_frame, out);
-    if (count) {
-        lv_display_enable_invalidation(display, true);
-        err = display_present_panel(out);
-    }
-    next_frame ^= 1;
+    screen_frame(out);
     bsp_display_unlock();
-    return err;
+    return ESP_OK;
 }
 
 video_layout_t ui_layout(void) { return layout; }
@@ -101,8 +93,8 @@ esp_err_t ui_set_layout(video_layout_t requested)
     esp_err_t err = display_set_layout(requested);
     if (err == ESP_OK) {
         layout = requested;
-        /* The full-screen touch shield has no visual content. FB0 holds
-         * the last dashboard, so only changed labels and video need work. */
+        /* The touch shield has no pixels. The display driver restores
+         * the dashboard from LVGL tiles when returning to portrait. */
         lv_display_t *display = lv_display_get_default();
         lv_display_enable_invalidation(display, false);
         screen_landscape(layout != VIEW_PANEL);

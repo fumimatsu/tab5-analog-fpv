@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from video_rate import intervals, outcome, session_rates
+from video_rate import intervals, outcome, session_metrics, session_rates
 
 
 def report(n, mode="FIT", run=7, lock=1, lost=0, retry=0):
@@ -26,6 +26,28 @@ class VideoRateTest(unittest.TestCase):
             key = bad.split("=")[0]
             fields = [bad if f.startswith(key + "=") else f for f in rows[0].split()]
             self.assertEqual(session_rates((" ".join(fields), rows[-1])), {})
+
+    def test_field_timings(self):
+        field = ("TAB5_FIELD run=2 layout=FIT n=301 avg_us=13617 max_us=16001 over16=1"
+                 " ppa_avg_us=10580 ppa_max_us=16000 ppa_over16=0"
+                 " sum_avg_us=24198 sum_max_us=27580 sum_over16=301"
+                 " ready_avg_us=24400 ready_max_us=46000 ready_over16=301")
+        done = "TAB5_RESULT run=2 result=STOPPED reason=\"\" power=off mode=LIVE frames=301"
+        rates, fields = session_metrics([field, done])
+        self.assertFalse(rates)
+        self.assertEqual(fields, {"FIT": {"decode": (301, 13617, 16001, 1),
+                                         "ppa": (301, 10580, 16000, 0),
+                                         "sum": (301, 24198, 27580, 301),
+                                         "ready": (301, 24400, 46000, 301)}})
+        self.assertFalse(session_metrics([field.split(" ppa_")[0], done])[1])
+        self.assertEqual(session_metrics([field]), ({}, {}))
+        for tail in ("TAB5_START run=3 source=USER", "TAB5_BOOT", "TAB5_VIDEO run=2 lock=1"):
+            self.assertEqual(session_metrics([field, done, tail]), ({}, {}))
+        for bad in ("over16=302", "max_us=16000", "avg_us=bad", "ppa_over16=1",
+                    "sum_avg_us=24199", "ready_max_us=27579", "ready_over16=300"):
+            key = bad.split("=")[0]
+            line = " ".join(bad if x.startswith(key+"=") else x for x in field.split())
+            self.assertEqual(session_metrics([line, done]), ({}, {}))
 
     def test_completed_updates(self):
         for mode, expected in (("PANEL", 25), ("FIT", 30), ("WIDE", 30)):

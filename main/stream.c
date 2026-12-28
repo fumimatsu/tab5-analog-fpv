@@ -1,5 +1,8 @@
 #include "stream.h"
 #include "chroma.h"
+#ifdef ESP_PLATFORM
+#include "video_pie.h"
+#endif
 
 #include <stdatomic.h>
 #include <string.h>
@@ -43,7 +46,7 @@ static staging_t *stage[STAGES];
 static atomic_uint produced, released;
 static workspace_t *pool;
 static video_scratch_t *decode;
-/* The demodulator revisits the same 5 KiB at every chroma sample while
+/* Keep the carrier table, line pair and colour accumulators internal while
  * the PPA and the ring writer are both accessing external RAM. */
 static chroma_work_t chroma;
 static video_filter_t filter;
@@ -83,7 +86,7 @@ bool stream_init(void)
         if (!stage[i]) return false;
     }
 
-    chroma_init(&chroma);
+    if (!chroma_init(&chroma)) return false;
     atomic_store(&snapshot, 0);
     snap_at = snap_size = 0;
     held_size = held_score = 0;
@@ -149,8 +152,14 @@ void stream_transfer(void)
         if (!atomic_exchange_explicit(&s->busy, 1, memory_order_acquire)) {
             const uint8_t *data = stage[pos]->data, *wide = stage[pos]->wide;
             unsigned off = i * VIDEO_CHUNK;
+#ifdef ESP_PLATFORM
+            _Static_assert(VIDEO_CHUNK % 128 == 0, "PIE stream alignment");
+            video_pie_copy128(pool->data + off, data, VIDEO_CHUNK);
+            video_pie_copy128(pool->wide + 2 * off, wide, 2 * VIDEO_CHUNK);
+#else
             memcpy(pool->data + off, data, VIDEO_CHUNK);
             memcpy(pool->wide + 2 * off, wide, 2 * VIDEO_CHUNK);
+#endif
             if (i == 0) {
                 memcpy(pool->data + HISTORY, data, OVERLAP);
                 memcpy(pool->wide + 2 * HISTORY, wide, OVERLAP * 2);
@@ -259,11 +268,11 @@ bool stream_update(bench_t *b, uint32_t now)
     unsigned start = (off + count - span) % HISTORY;
     video_view_t grey = {pool->data, start, HISTORY};
     video_view_t wide = {pool->wide, start * 2, HISTORY * 2};
-    bool valid = tracking && video_track_view(decode, grey, span, pool->pixels[image ^ 1], &m->signal);
-    if (!valid)
-        valid = video_decode_view(decode, grey, span, pool->pixels[image ^ 1], &m->signal);
-    if (valid && (b->mode != VIEW_LIVE || m->pair_phase >= 0))
-        chroma_apply(&chroma, decode->rows, wide, pool->pixels[image ^ 1], &m->signal);
+    bool valid = tracking && video_track_view(decode, grey, span, &m->signal);
+    if (!valid) valid = video_sync_view(decode, grey, span, &m->signal);
+    bool usable = valid && (b->mode != VIEW_LIVE || m->pair_phase >= 0);
+    if (usable)
+        video_render_field(&chroma, decode->row10, wide, pool->pixels[image ^ 1], &m->signal);
     /* Prefer a complete field. If sync was never acquired, retain the
      * window with the most line-spaced edges during an observed carrier.
      * This is diagnostic only: the threshold for display is unchanged. */
@@ -278,7 +287,6 @@ bool stream_update(bench_t *b, uint32_t now)
     /* Once a complete field is saved, improve only for a confirmed
      * lock or a reliable burst. Changing edge counts alone must not
      * repeatedly schedule a large PSRAM copy. */
-    bool usable = valid && (b->mode != VIEW_LIVE || m->pair_phase >= 0);
     if (usable) score = 8192 + (count == VIDEO_TOTAL) + 2*(good >= 2) +
                         4*m->signal.color + 8*(m->signal.color && m->signal.coherence >= 65);
     if (!held_size || score > held_score) {

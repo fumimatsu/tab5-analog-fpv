@@ -4,6 +4,21 @@
 
 The table summarizes **previous hardware runs**. The Tab5 app and C5 firmware revisions matter. No camera-to-panel latency measurement is available. These figures describe display updates during continuous intervals. Reacquisition and layout changes are excluded.
 
+## Tab5 v0.8.0 with WATCH4 5.0.633-watch.3
+
+These are measurements from the original implementation. The packaged build was compiled separately. The operator confirmed the original version worked on hardware. No sustained live-camera rate was recorded for the final 512-point luma and 128-point chroma decoder.
+
+| Input and build | Portrait 640 × 480 | Landscape 960 × 720 | Stretched 1280 × 720 |
+|---|---:|---:|---:|
+| Saved E1 NTSC color field, instrumented build | 59.95 fps | 59.94 fps | 59.99 fps |
+| C5 monochrome test raster, regular build | 59.98 fps | 59.98 fps | 59.96 fps |
+
+The replay reused one field. The input capture path stayed active. Across 145.16 seconds of continuous display intervals, all 8,707 images decoded in under 16 ms. Decoding and PPA conversion overlap on successive images. Their combined time for one image averaged 23.969 ms in landscape 4:3. This measures processing time only. The longest update interval in that layout was 30.302 ms.
+
+The regular build received 3,669 monochrome test fields in 61.288 seconds including four view changes. Separately, all eight fixed codes and 60 seconds of streaming passed. The static comparison differed at 827,217 of 137,223,360 points (0.603%). The test still reports `compare=FAIL`. The cause remains unconfirmed.
+
+See [processing measurements](../PERFORMANCE.md) and [v0.8.0 hardware results](../TECHNICAL.md#v080-の512点表示2026年12月28日). Capture a USB-C log through STOP and STATUS. Run `python tools/video_rate.py bench.log` to see per-layout update rates and timing for decode, PPA, their sum and time to display submission.
+
 ## Camera video · Tab5 v0.6.0 and WATCH4 5.0.633-watch.3
 
 The AUTO session retained these statistics on shutdown. The P4 restores 256 × 240 samples per field before scaling. Landscape 4:3 keeps the correct proportions on a 1280 × 720 panel.

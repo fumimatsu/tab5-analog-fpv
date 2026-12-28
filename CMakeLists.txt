@@ -8,4 +8,4 @@ execute_process(COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/prepare_b
                 COMMAND_ERROR_IS_FATAL ANY)
 set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/components")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(tab5_c5rx_test VERSION 0.7.0)
+project(tab5_c5rx_test VERSION 0.8.0)

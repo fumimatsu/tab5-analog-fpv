@@ -9,12 +9,19 @@
 
 _Static_assert(BLOCK_BYTES % 16 == 0, "Filter requires whole taps");
 
+#ifdef ESP_PLATFORM
+#include "video_pie.h"
+
+_Static_assert(BLOCK_BYTES == 30 * 128, "PIE capture loop");
+static _Alignas(16) const uint8_t DRAM_ATTR raw_mask[32] = {
+    63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,63,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+};
+#else
+/* Portable reference, also used to replay DMA recordings on a PC. */
 static inline uint32_t lanes(const uint8_t *p)
 {
     uint32_t v;
-#ifdef ESP_PLATFORM
-    p = __builtin_assume_aligned(p, 4);
-#endif
     memcpy(&v, p, 4);
     return v & UINT32_C(0x3f3f3f3f);
 }
@@ -22,26 +29,20 @@ static inline uint32_t lanes(const uint8_t *p)
 static inline uint32_t box4(uint32_t v)
 {
     /* Each byte is <=63. The top byte is the sum, without a carry. */
-#ifdef ESP_PLATFORM
-    /* GCC 14 expands the constant multiply to four dependent shifts/adds
-     * per word at -O2. The P4 has a 32-bit low-product instruction. */
-    uint32_t product;
-    __asm__("mul %0,%1,%2" : "=r"(product) : "r"(v), "r"(UINT32_C(0x01010101)));
-    return product >> 24;
-#else
     return (v * UINT32_C(0x01010101)) >> 24;
-#endif
 }
+#endif
 
 void IRAM_ATTR video_filter_block(video_filter_t *f, const uint8_t *raw, uint8_t *out, uint8_t *wide)
 {
     /* Linear filtering does not need a guessed pair offset. The previous
      * box carries over across both DMA and display-window boundaries. */
-    unsigned prev = f->previous;
 #ifdef ESP_PLATFORM
-    out = __builtin_assume_aligned(out, 2);
-    wide = __builtin_assume_aligned(wide, 4);
-#endif
+    video_pie_capture(raw, out, wide, raw_mask);
+    out[0] = (uint8_t)((f->previous + 2*wide[0] + wide[1] + 2) >> 2);
+    f->previous = wide[BLOCK_BYTES/4-1];
+#else
+    unsigned prev = f->previous;
     /* Store whole words to shared SRAM. Individual byte stores become
      * expensive while PPA and the display are also fetching pixels. */
     for (unsigned i = 0; i < BLOCK_BYTES; i += 16) {
@@ -56,6 +57,7 @@ void IRAM_ATTR video_filter_block(video_filter_t *f, const uint8_t *raw, uint8_t
         prev = d;
     }
     f->previous = (uint8_t)prev;
+#endif
     /* Move the probe by two ticks per block: a fixed 32-tick stride
      * aliases the transitions of a PAL source and a static bar pattern. */
     enum { PROBE_STEP = 94 }; /* about 6,800 comparisons per NTSC field */
@@ -163,11 +165,16 @@ static bool locate_rows(video_scratch_t *w, video_view_t v, unsigned n,
             /* Ignore sub-tick noise but follow horizontal camera jitter. */
             line += absolute(residual) > 210 ? residual : residual / 3;
             x = (line + 50) / 100;
+            /* A late measured edge must still leave room for the last
+             * aligned 16-byte vector, including the PAL porch offset. */
+            if ((unsigned)x + 326 >= n) return false;
             holes = 0;
         } else {
             if (++holes > 6 || ++missing > rows / 10) return false;
         }
-        w->rows[y] = (unsigned)x;
+        /* Keep the fractional line estimate until the 10 MS/s grid.
+         * Rounding the 5 MS/s position first loses every other column. */
+        w->row10[y] = (unsigned)(line + 25) / 50;
         const uint8_t *p = video_at(v, (unsigned)x);
         for (unsigned j = 0; j < 14; ++j) {
             tip += p[5 + j];
@@ -186,29 +193,19 @@ static bool locate_rows(video_scratch_t *w, video_view_t v, unsigned n,
     s->period_x100 = rate;
     s->tip = tip;
     s->blank = blank;
+    /* Nominal video spans 7/3 of the sync amplitude above black. */
+    s->peak = blank + ((blank - tip) * 7 + 1) / 3;
+    if (s->peak > 252) s->peak = 252;
     return true;
 }
 
-static void extract(video_scratch_t *w, video_view_t v, uint8_t *image,
-                    video_measure_t *s)
+void video_luma_lut(uint8_t *lut, const video_measure_t *s)
 {
-    /* Clamp to the measured back porch. With nominal video, the active
-     * range is about 7/3 of the sync amplitude. Use a table per field. */
-    unsigned spread = s->blank - s->tip;
-    unsigned white = s->blank + (spread * 7 + 1) / 3;
-    if (white > 252) white = 252;
-    s->peak = white;
-    uint8_t lut[256];
+    unsigned white = s->peak;
     for (unsigned i = 0; i < 256; ++i) {
         if (i <= s->blank) lut[i] = 0;
         else if (i >= white) lut[i] = 255;
-        else lut[i] = (uint8_t)(((i - s->blank) * 255 + (white-s->blank)/2) / (white-s->blank));
-    }
-    for (unsigned y = 0; y < VIDEO_H; ++y) {
-        unsigned row = (y * s->rows + VIDEO_H / 2) / VIDEO_H;
-        const uint8_t *p = video_at(v, w->rows[row]) + (s->standard == SIGNAL_PAL ? 53 : 51);
-        for (unsigned i = 0; i < VIDEO_W; i += 2, image += 3)
-            video_pair(image, lut[p[i]], lut[p[i+1]]);
+        else lut[i] = (uint8_t)(((i - s->blank) * 255 + (white - s->blank)/2) / (white - s->blank));
     }
 }
 
@@ -240,7 +237,7 @@ static inline bool below(video_view_t v, unsigned i, unsigned limit, bool aligne
 }
 
 static inline bool pulses(video_scratch_t *w, video_view_t v, unsigned count,
-                          uint8_t *pixels, video_measure_t *s, bool aligned)
+                          video_measure_t *s, bool aligned, bool tracking)
 {
     unsigned n = count/4, cut = s->cut, limit = cut*8 - 4;
     unsigned vs[5], nv = 0, last = 0, train = 0;
@@ -253,6 +250,12 @@ static inline bool pulses(video_scratch_t *w, video_view_t v, unsigned count,
         if (width >= 4 && width <= 9) {
             if (s->h == sizeof(w->edges)/sizeof(w->edges[0])) return false;
             w->edges[s->h++] = refine(v, at * 4);
+            /* Inside the active lines, the next H is 308..329 samples
+             * away. Skip 240 samples of picture following the 16..36
+             * sample pulse. Keep the original probe grid and the full
+             * V search. Rejected tracking goes through a complete scan. */
+            if (tracking && nv && at*4 >= vs[nv-1] + 1700 && at*4 <= vs[nv-1] + 91000)
+                i += 60;
         } else if (width >= 22 && width <= 39) {
             ++s->broad;
             train = at - last >= 34 && at - last <= 46 ? train + 1 : 1;
@@ -262,28 +265,24 @@ static inline bool pulses(video_scratch_t *w, video_view_t v, unsigned count,
         }
     }
     if (s->h < 216) return false;
-    while (nv) {
-        if (locate_rows(w, v, count, vs[--nv], s)) {
-            extract(w, v, pixels, s);
-            return true;
-        }
-    }
+    while (nv)
+        if (locate_rows(w, v, count, vs[--nv], s)) return true;
     return false;
 }
 
 bool video_track_view(video_scratch_t *w, video_view_t v, unsigned count,
-                      uint8_t *pixels, video_measure_t *s)
+                      video_measure_t *s)
 {
     if (v.offset >= v.size || count > v.size || count > VIDEO_TOTAL || count < 82000 ||
         (((uintptr_t)v.data | v.offset | v.size) & 3u) || s->blank < s->tip + 5)
         return false;
     uint8_t lo = s->tip, hi = s->blank;
     *s = (video_measure_t){.low = lo, .high = hi, .cut = (uint8_t)((lo+hi)/2)};
-    return pulses(w, v, count, pixels, s, true);
+    return pulses(w, v, count, s, true, true);
 }
 
-bool video_decode_view(video_scratch_t *w, video_view_t v, unsigned count,
-                       uint8_t *pixels, video_measure_t *s)
+bool video_sync_view(video_scratch_t *w, video_view_t v, unsigned count,
+                     video_measure_t *s)
 {
     *s = (video_measure_t){0};
     if (v.offset >= v.size || count > v.size || count > VIDEO_TOTAL || count < 82000) return false;
@@ -304,12 +303,12 @@ bool video_decode_view(video_scratch_t *w, video_view_t v, unsigned count,
     if (black <= low + 4) return false;
     s->cut = (uint8_t)((low + black) / 2);
     if (!(((uintptr_t)v.data | v.offset | v.size) & 3u))
-        return pulses(w, v, count, pixels, s, true);
-    return pulses(w, v, count, pixels, s, false);
+        return pulses(w, v, count, s, true, false);
+    return pulses(w, v, count, s, false, false);
 }
 
-bool video_decode(video_scratch_t *w, const uint8_t *v, unsigned count,
-                  uint8_t *pixels, video_measure_t *s)
+bool video_sync(video_scratch_t *w, const uint8_t *v, unsigned count,
+                video_measure_t *s)
 {
-    return video_decode_view(w, (video_view_t){v, 0, count}, count, pixels, s);
+    return video_sync_view(w, (video_view_t){v, 0, count}, count, s);
 }

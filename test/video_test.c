@@ -1,4 +1,5 @@
 #include "video.h"
+#include "chroma.h"
 #include "stream.h"
 #include "check.h"
 #include <stdio.h>
@@ -8,6 +9,7 @@
 #endif
 
 static video_scratch_t work;
+static chroma_work_t color;
 static uint8_t raster[1750000 + BLOCK_BYTES], raw[BLOCK_BYTES], grey[VIDEO_TOTAL];
 static uint8_t pixels[VIDEO_PIXELS];
 static uint8_t wide[2 * VIDEO_TOTAL];
@@ -190,8 +192,11 @@ static void decode(bool pal, unsigned from, bool menu)
         CHECK((from & 1 ? phase.odd : phase.even) == 0);
     }
     memset(pixels, 0xa5, sizeof(pixels));
-    bool ok = video_decode(&work, grey, VIDEO_TOTAL, packed, &m);
-    if (ok) video_unpack(pixels, packed);
+    bool ok = video_sync(&work, grey, VIDEO_TOTAL, &m);
+    if (ok) {
+        video_render_field(&color, work.row10, (video_view_t){wide, 0, sizeof(wide)}, packed, &m);
+        video_unpack(pixels, packed);
+    }
     if (!ok || m.standard != (pal ? SIGNAL_PAL : SIGNAL_NTSC)) {
         fprintf(stderr, "pal=%d from=%u menu=%d h=%u broad=%u low=%u black=%u cut=%u rate=%u\n",
                 pal, from, menu, m.h, m.broad, m.low, m.high, m.cut, m.period_x100);
@@ -203,7 +208,8 @@ static void decode(bool pal, unsigned from, bool menu)
     static uint8_t unaligned[VIDEO_YUV420];
     memcpy(shifted+1, grey, VIDEO_TOTAL);
     video_measure_t check;
-    CHECK(video_decode(&work, shifted+1, VIDEO_TOTAL, unaligned, &check));
+    CHECK(video_sync(&work, shifted+1, VIDEO_TOTAL, &check));
+    video_render_field(&color, work.row10, (video_view_t){wide, 0, sizeof(wide)}, unaligned, &check);
     CHECK(check.h == m.h && check.broad == m.broad && check.field_start == m.field_start);
     CHECK(memcmp(packed, unaligned, sizeof(unaligned)) == 0);
     CHECK(m.rows == (pal ? 288 : 240) && m.missing < 5);
@@ -220,10 +226,10 @@ static void decode(bool pal, unsigned from, bool menu)
         for (int bar = 0; bar < 8; ++bar) {
             unsigned sum = 0;
             for (unsigned y = 16; y < 220; ++y) {
-                for (int x = 8; x < 24; ++x)
-                    sum += pixels[y * VIDEO_W + 32 * bar + x];
+                for (int x = 16; x < 48; ++x)
+                    sum += pixels[y * VIDEO_W + 64 * bar + x];
             }
-            int d = (int)(sum / (204 * 16)) - 255 * bar / 7;
+            int d = (int)(sum / (204 * 32)) - 255 * bar / 7;
             CHECK(d > -27 && d < 27);
         }
     }
@@ -265,6 +271,16 @@ static void continuous_menu(bool pal, bool interlaced)
     CHECK(!b.monitor.missed && !b.monitor.repeats && !b.monitor.skipped && !b.monitor.lost);
 }
 
+/* FNV-1a fingerprints of a known, stationary C5 DAC menu. This
+ * comparison concerns one matched field and never changes TEST on the
+ * device, which compares every ramp and bar throughout a full minute. */
+static uint32_t fingerprint(const uint8_t *bytes, size_t count)
+{
+    uint32_t h = UINT32_C(2166136261);
+    for (size_t i = 0; i < count; ++i) h = (h ^ bytes[i]) * UINT32_C(16777619);
+    return h;
+}
+
 static void menu(bool pal, bool interlaced)
 {
     video_standard_t std = pal ? VIDEO_STD_PAL : VIDEO_STD_NTSC;
@@ -275,6 +291,8 @@ static void menu(bool pal, bool interlaced)
         .band_name = "BOSCAM E", .band_letters = "RABEFL", .band_count = 6,
         .firmware = "5.0.633", .filter_mode = "AUTO", .filter_active = "NORMAL"
     };
+    v.exp_values[EXP_CLOCK_D10] = 1;
+    v.signal = 10; /* one signal bar, as in the bench capture */
     menu_ui_render(source.ui, &v);
     len = 0;
     CHECK(menu_raster_emit(&source, std, interlaced, append, NULL));
@@ -282,6 +300,14 @@ static void menu(bool pal, bool interlaced)
     for (unsigned j = 0; j < 17; ++j) decode(pal, (j * 88591u) % len, true);
     continuous_menu(pal, interlaced);
     if (interlaced) {
+        if (!pal) {
+            /* Offset in 40 MHz clocks from menu_raster_emit(), measured
+             * from the unmodified WAVE10 captured on the Tab5. */
+            decode(false, 235919u, true);
+            CHECK(fingerprint(wide, sizeof(wide)) == UINT32_C(0x5a00460c));
+            CHECK(fingerprint(packed, sizeof(packed)) == UINT32_C(0x70a76523));
+            CHECK(fingerprint(pixels, sizeof(pixels)) == UINT32_C(0xe436cd1d));
+        }
         FILE *f = fopen(pal ? "pal-field.gray" : "ntsc-field.gray", "wb");
         CHECK(f && fwrite(pixels, sizeof(pixels), 1, f) == 1);
         fclose(f);
@@ -289,8 +315,8 @@ static void menu(bool pal, bool interlaced)
 }
 #endif
 
-/* Local replay of a WAVE capture. A waveform has no pair statistics, so
- * this checks the very same field decoder, not bus timing or RF identity. */
+/* Historical WAVE files have only 5 MS/s. Preserve their 256x240
+ * diagnostic export. WAVE10 is required for a full-resolution image. */
 static int replay(const char *path, const char *destination)
 {
     FILE *input = fopen(path, "rb");
@@ -302,15 +328,26 @@ static int replay(const char *path, const char *destination)
           n == 347 * VIDEO_STRIDE || n == 336 * VIDEO_STRIDE);
     CHECK(!fclose(input));
     video_measure_t m;
-    bool ok = video_decode(&work, grey, n, packed, &m);
-    if (ok) video_unpack(pixels, packed);
+    bool ok = video_sync(&work, grey, n, &m);
+    enum { captures_w = VIDEO_W / 2 };
+    if (ok && destination) {
+        uint8_t lut[256];
+        video_luma_lut(lut, &m);
+        for (unsigned y = 0; y < VIDEO_H; ++y) {
+            unsigned r = (y * m.rows + VIDEO_H/2) / VIDEO_H;
+            unsigned start = (work.row10[r]+1)/2 + (m.standard == SIGNAL_PAL ? 53 : 51);
+            for (unsigned i = 0; i < captures_w; ++i)
+                pixels[y*captures_w+i] = lut[grey[start+i]];
+        }
+    }
     printf("samples=%u sync=%s h=%u v=%u rows=%u missing=%u line100=%u tip=%u blank=%u white=%u\n",
            n, pattern_name(m.standard), m.h, m.broad, m.rows, m.missing, m.period_x100,
            m.tip, m.blank, m.peak);
     if (!ok) return 2;
     if (destination) {
         FILE *out = fopen(destination, "wbx");
-        CHECK(out && fwrite(pixels, 1, sizeof(pixels), out) == sizeof(pixels));
+        unsigned bytes = captures_w * VIDEO_H;
+        CHECK(out && fwrite(pixels, 1, bytes, out) == bytes);
         CHECK(!fclose(out));
     }
     return 0;
@@ -319,6 +356,8 @@ static int replay(const char *path, const char *destination)
 int main(int argc, char **argv)
 {
     CHECK(argc <= 3);
+    chroma_init(&color);
+    CHECK(VIDEO_W == 512 && VIDEO_H == 240 && VIDEO_YUV420 == 184320);
     if (argc > 1) return replay(argv[1], argc > 2 ? argv[2] : NULL);
     CHECK(VIDEO_CHUNK * 8u == RING_BYTES);
     CHECK(VIDEO_TOTAL >= 2u * 5000000u / 50u);
@@ -337,16 +376,16 @@ int main(int argc, char **argv)
     }
     video_measure_t m;
     memset(grey, 33, sizeof(grey));
-    CHECK(!video_decode(&work, grey, VIDEO_TOTAL, packed, &m));
-    CHECK(!video_decode(&work, grey, VIDEO_TOTAL + 1, packed, &m));
+    CHECK(!video_sync(&work, grey, VIDEO_TOTAL, &m));
+    CHECK(!video_sync(&work, grey, VIDEO_TOTAL + 1, &m));
     pair_stats_t dc = {.trials = 1000};
     CHECK(video_pair_phase(&dc) == -1);
     for (unsigned i = 0; i < VIDEO_TOTAL; ++i)
         grey[i] = i % 320 < 24 ? 20 : 90;
-    CHECK(!video_decode(&work, grey, VIDEO_TOTAL, packed, &m));
+    CHECK(!video_sync(&work, grey, VIDEO_TOTAL, &m));
     for (unsigned k = 0; k < 20; ++k) {
         for (unsigned i = 0; i < VIDEO_TOTAL; ++i) grey[i] = rng() & 255;
-        CHECK(!video_decode(&work, grey, VIDEO_TOTAL, packed, &m));
+        CHECK(!video_sync(&work, grey, VIDEO_TOTAL, &m));
     }
     puts("OK - video sync, luma, paired ticks, DC, missing vertical and noise");
     return 0;

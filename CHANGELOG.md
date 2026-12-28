@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 · 2026-12-28 · Preview
+
+- Double luma width to 512 samples per field line. Recover each chroma component at 128 × 120 and interpolate horizontally.
+- Share decoding between both P4 cores, use PIE vector operations and overlap decoding with PPA conversion.
+- Update the live display, snapshots, host fixtures and timing reports. The source archive includes the P4 assembly.
+- Record the [saved E1 color replay and hardware test results](docs/benchmarks.md). The 59.94 fps landscape result was measured in replay.
+
 ## 0.7.0 · 2026-12-28 · Preview
 
 - Start AUTO at boot, power-cycle only the XIAO on request, and bound automatic recovery after missing WATCH4 responses.

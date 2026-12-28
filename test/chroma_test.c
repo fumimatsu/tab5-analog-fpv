@@ -45,6 +45,7 @@ static unsigned bars(bool pal, int ppm, int first, unsigned mode, int jitter)
                 double r = bar & 2 ? 0 : 0.75, g = bar & 4 ? 0 : 0.75, b = bar & 1 ? 0 : 0.75;
                 double y = 0.299*r + 0.587*g + 0.114*b;
                 v = y + 0.493*(b-y)*sin(phase) + sign*0.877*(r-y)*cos(phase);
+                if (mode == 3) v = 0.5 + 0.3*sin(tau*(x-208)*9/64.0);
             }
             int level = (int)lround(19 + 35*v) + noise(jitter);
             CHECK(level >= 0 && level < 64);
@@ -76,8 +77,8 @@ static void wrapped(unsigned split, const video_measure_t *ref)
     memcpy(uv,wide+2*split,2*offset);
     memcpy(uv+2*N,uv,2*GUARD);
     video_measure_t m;
-    CHECK(video_decode_view(&work,(video_view_t){y,offset,N},N,got,&m));
-    chroma_apply(&color,work.rows,(video_view_t){uv,2*offset,2*N},got,&m);
+    CHECK(video_sync_view(&work,(video_view_t){y,offset,N},N,&m));
+    video_render_field(&color,work.row10,(video_view_t){uv,2*offset,2*N},got,&m);
     CHECK(m.color == ref->color && m.burst10 == ref->burst10 && m.coherence == ref->coherence);
     CHECK(m.standard == ref->standard && m.field_start == ref->field_start);
     CHECK(!memcmp(got,packed,sizeof(got)));
@@ -85,9 +86,9 @@ static void wrapped(unsigned split, const video_measure_t *ref)
      * colour equivalence for each wrap position. */
     m.tip = ref->low;
     m.blank = ref->high;
-    CHECK(video_track_view(&work,(video_view_t){y,offset,N},N,got,&m));
+    CHECK(video_track_view(&work,(video_view_t){y,offset,N},N,&m));
     CHECK(m.h == ref->h && m.broad == ref->broad && m.field_start == ref->field_start);
-    chroma_apply(&color,work.rows,(video_view_t){uv,2*offset,2*N},got,&m);
+    video_render_field(&color,work.row10,(video_view_t){uv,2*offset,2*N},got,&m);
     CHECK(!memcmp(got,packed,sizeof(got)));
 }
 
@@ -162,17 +163,78 @@ static void watch_stream(bool pal)
     CHECK(0 && "did not return to scanning");
 }
 
+/* 144 periods in 51.2 us is 2.8125 MHz. A 5 MS/s acquisition folds
+ * this onto 112 periods. Each real 10 MS/s sample should preserve the
+ * original component even with burst lock and the chroma notch active. */
+static double contrast(const uint8_t *picture, unsigned y, unsigned bin)
+{
+    double cs = 0, sn = 0;
+    for (unsigned x = 32; x < VIDEO_W-32; ++x) {
+        double a = tau*bin*x/32.0;
+        double v = picture[video_y(y*VIDEO_W+x)];
+        cs += v*cos(a);
+        sn += v*sin(a);
+    }
+    return 2.0*sqrt(cs*cs+sn*sn)/(VIDEO_W-64);
+}
+
+static void fine_detail(bool pal)
+{
+    bars(pal,0,1,3,0);
+    video_measure_t s;
+    CHECK(video_sync(&work,y8,VIDEO_TOTAL,&s));
+    video_render_field(&color,work.row10,(video_view_t){wide,0,sizeof(wide)},packed,&s);
+    CHECK(s.color);
+    double right = 0, alias = 0;
+    for (unsigned y=16; y<224; ++y) {
+        right += contrast(packed,y,9);
+        alias += contrast(packed,y,7);
+    }
+    right /= 208;
+    alias /= 208;
+    printf("%s 2.8125 MHz amplitude %.2f, folded frequency %.2f (8-bit Y)\n",
+           pal ? "PAL" : "NTSC",right,alias);
+    CHECK(right>20 && alias<2 && right>12*alias);
+}
+
+/* Certify the entire grid, including both ends of the last pair. The
+ * 7/5-tap Y references here are independent of the PIE coefficient bank.
+ * Midpoints are computed on clipped chroma, never on luma or RGB. */
+static void check_grid(const video_measure_t *m)
+{
+    uint8_t levels[256];
+    video_luma_lut(levels,m);
+    bool pal = m->standard == SIGNAL_PAL;
+    for (unsigned y=0; y<VIDEO_H; ++y) {
+        const uint8_t *row = packed + y*VIDEO_W*3/2;
+        unsigned r = (y*m->rows + VIDEO_H/2)/VIDEO_H;
+        const uint8_t *p = wide + work.row10[r] + (pal ? 106 : 102);
+        for (unsigned x=0; x<VIDEO_W; ++x, ++p) {
+            int a = p[-1]+p[1], b = p[-2]+p[2];
+            int sum = pal ? 38*p[0]+17*a-4*b : 34*p[0]+21*a-2*b-4*(p[3]+p[-3]);
+            int v = (sum+32)>>6;
+            CHECK(row[video_y(x)] == levels[v<0 ? 0 : v>255 ? 255 : v]);
+        }
+        for (unsigned u=1; u<VIDEO_W/2; u+=2) {
+            unsigned left=row[3*(u-1)];
+            unsigned right=u+1<VIDEO_W/2 ? row[3*(u+1)] : left;
+            CHECK(row[3*u] == (left+right+1)/2);
+        }
+    }
+}
+
 static void verify(bool pal, int ppm, int first, unsigned mode, int jitter)
 {
     bars(pal, ppm, first, mode, jitter);
     video_measure_t m;
-    CHECK(video_decode(&work, y8, VIDEO_TOTAL, packed, &m));
+    CHECK(video_sync(&work, y8, VIDEO_TOTAL, &m));
     CHECK(m.standard == (pal ? SIGNAL_PAL : SIGNAL_NTSC));
-    chroma_apply(&color, work.rows, (video_view_t){wide, 0, sizeof(wide)}, packed, &m);
+    video_render_field(&color, work.row10, (video_view_t){wide, 0, sizeof(wide)}, packed, &m);
     printf("%s ppm=%d swing=%d mode=%u noise=%d locked=%u burst10=%u coherence=%u\n",
            pal ? "PAL" : "NTSC", ppm, first, mode, jitter, m.color, m.burst10, m.coherence);
     CHECK(m.color == (mode == 1));
-    const unsigned edge = work.rows[m.rows/2];
+    if (m.color) check_grid(&m);
+    const unsigned edge = work.row10[m.rows/2]/2;
     wrapped(edge & ~3u,&m);
     wrapped((edge+30u) & ~3u,&m);
     wrapped((edge+201u) & ~3u,&m);
@@ -184,8 +246,8 @@ static void verify(bool pal, int ppm, int first, unsigned mode, int jitter)
     for (unsigned bar = 0; bar < 8; ++bar) {
         int sum_u = 0, sum_v = 0, count = 0;
         for (unsigned y = 16; y < 220; y += 2)
-            for (unsigned x = 10; x < 22; x += 2) {
-                unsigned pos = (y*VIDEO_W + 32*bar + x)/2*3;
+            for (unsigned x = 20; x < 44; x += 2) {
+                unsigned pos = (y*VIDEO_W + 64*bar + x)/2*3;
                 sum_u += packed[pos] - 128;
                 sum_v += packed[pos+VIDEO_W*3/2] - 128;
                 ++count;
@@ -213,8 +275,8 @@ static int replay(const char *path, const char *out)
     for (unsigned i = 0; i < n; i += 2)
         y8[i/2] = (uint8_t)(((i ? wide[i-1] : wide[0]) + 2*wide[i] + wide[i+1] + 2) >> 2);
     video_measure_t m;
-    if (!video_decode(&work, y8, n/2, packed, &m)) return 2;
-    chroma_apply(&color, work.rows, (video_view_t){wide, 0, n}, packed, &m);
+    if (!video_sync(&work, y8, n/2, &m)) return 2;
+    video_render_field(&color, work.row10, (video_view_t){wide, 0, n}, packed, &m);
     printf("standard=%s tip=%u blank=%u white=%u color=%d burst10=%u coherence=%u\n",
            m.standard == SIGNAL_PAL ? "PAL" : "NTSC", m.tip, m.blank, m.peak,
            m.color, m.burst10, m.coherence);
@@ -228,7 +290,7 @@ static int replay(const char *path, const char *out)
 int main(int argc, char **argv)
 {
     CHECK(argc <= 3);
-    chroma_init(&color);
+    CHECK(chroma_init(&color));
     if (argc > 1) return replay(argv[1], argc == 3 ? argv[2] : NULL);
     for (int pal = 0; pal <= 1; ++pal) {
         verify(pal,0,1,1,0);
@@ -237,6 +299,7 @@ int main(int argc, char **argv)
         verify(pal,0,-1,0,0);
         verify(pal,-22,1,0,2);
         verify(pal,0,1,2,1);
+        fine_detail(pal);
         watch_stream(pal);
     }
     return 0;

@@ -254,9 +254,10 @@ static void export_capture(int key)
             size = key == 'Y' ? VIDEO_YUV420 : VIDEO_PIXELS;
         }
     }
-    printf("CAP_BEGIN type=%s bytes=%u run=%u window=%" PRIu32 "\n",
+    printf("CAP_BEGIN type=%s bytes=%u run=%u window=%" PRIu32 "%s\n",
            key == 'H' ? "WAVE10" : wave ? "WAVE5" : key == 'Y' ? "UYYVYY" : "Y8",
-           size, run_number, wave ? bench.monitor.wave_window : 0);
+           size, run_number, wave ? bench.monitor.wave_window : 0,
+           wave ? "" : " width=512 height=240 sar=5/8");
     static const char hex[] = "0123456789abcdef";
     for (unsigned i = 0; i < size; i += 128) {
         char data[257];
@@ -349,15 +350,20 @@ static int console_command(void)
  * waits for a scan or SRM interrupt the app decodes into the other packed
  * buffer. Join before rotating that buffer back, changing layout or
  * showing a caption. The RX task on CPU1 never waits on this queue. */
+typedef struct {
+    const uint8_t *packed;
+    video_timing_t timing;
+} render_job_t;
+
 static QueueHandle_t jobs, results;
 static bool drawing;
 
 static void render_task(void *arg)
 {
     for (;;) {
-        const uint8_t *packed;
-        if (xQueueReceive(jobs, &packed, portMAX_DELAY) == pdTRUE) {
-            esp_err_t err = ui_show_frame(packed, true);
+        render_job_t job;
+        if (xQueueReceive(jobs, &job, portMAX_DELAY) == pdTRUE) {
+            esp_err_t err = ui_show_frame(job.packed, &job.timing);
             xQueueSend(results, &err, portMAX_DELAY);
         }
     }
@@ -366,7 +372,7 @@ static void render_task(void *arg)
 static bool render_init(void)
 {
     if (jobs) return true;
-    jobs = xQueueCreate(1, sizeof(const uint8_t *));
+    jobs = xQueueCreate(1, sizeof(render_job_t));
     results = xQueueCreate(1, sizeof(esp_err_t));
     return jobs && results &&
         xTaskCreatePinnedToCore(render_task, "video_out", 4096, NULL, 3, NULL, 0) == pdPASS;
@@ -539,11 +545,14 @@ static void finish(void)
         printf("TAB5_C5_POWER run=%u on=0 ms=%" PRIu32 "\n", run_number, now_ms());
     } else bench_fail(&bench, POWER_ERROR);
     bool joined = render_join(true);
-    if (joined && ui_layout() != VIEW_PANEL) {
-        display_log(run_number, ui_layout());
-        esp_err_t err = ui_set_layout(VIEW_PANEL);
-        if (err == ESP_OK && bench.phase == STOPPED && bench.monitor.displayed)
-            err = ui_show_frame(stream_source(), false);
+    if (joined) {
+        esp_err_t err = ESP_OK;
+        if (ui_layout() != VIEW_PANEL) {
+            display_log(run_number, ui_layout());
+            err = ui_set_layout(VIEW_PANEL);
+        }
+        if (err == ESP_OK && bench.phase == STOPPED && !bench.watch.enabled && bench.monitor.displayed)
+            err = ui_show_frame(stream_source(), NULL);
         if (err != ESP_OK && bench.fault != POWER_ERROR && bench.fault != WORKER_TIMEOUT)
             bench_fail(&bench, DISPLAY_ERROR);
     }
@@ -600,16 +609,19 @@ static void service(void)
     } else if (action != NO_ACTION && !send_key((char)action)) {
         bench_fail(&bench, USB_TX);
     }
+    render_job_t job = {0};
     bool decoded = false;
     if (capturing && bench.phase == MEASURE && bench.mode != TEST_WIRING) {
         uint32_t now = now_ms();
         if (bench.monitor.last_beat && now - bench.monitor.last_beat > 6000)
             bench.monitor.last_beat = 0;
         uint32_t before = bench.monitor.windows;
-        uint32_t t = (uint32_t)esp_timer_get_time();
+        job.timing.start_us = (uint32_t)esp_timer_get_time();
         decoded = stream_update(&bench, now);
-        if (before != bench.monitor.windows)
-            display_profile_decode((uint32_t)esp_timer_get_time() - t);
+        if (before != bench.monitor.windows) {
+            job.timing.decode_us = (uint32_t)esp_timer_get_time() - job.timing.start_us;
+            display_profile_decode(job.timing.decode_us);
+        }
     }
     if (bench.watch.enabled && bench.phase == MEASURE) {
         watch_t *w = &bench.watch;
@@ -635,8 +647,8 @@ static void service(void)
                bench.layout == VIEW_FIT ? "FIT" : "WIDE");
     }
     if (decoded) {
-        const uint8_t *packed = stream_source();
-        drawing = xQueueSend(jobs, &packed, 0) == pdTRUE;
+        job.packed = stream_source();
+        drawing = xQueueSend(jobs, &job, 0) == pdTRUE;
         if (!drawing) bench_fail(&bench, DISPLAY_ERROR);
     } else if (!bench.monitor.locked && display_wait_signal() != ESP_OK)
         bench_fail(&bench, DISPLAY_ERROR);

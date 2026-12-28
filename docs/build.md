@@ -12,7 +12,7 @@ Activate ESP-IDF **5.4.2** for ESP32-P4 in a clean shell. Run the following comm
 idf.py build
 ```
 
-The target and defaults are set by the project. The build downloads a pinned driver archive, checks its SHA-256 and stages three board components. It also uses the dependencies in `dependencies.lock`. Keep the generated `build/` tree in place for testing. Do not use a generic full-device flash command.
+The project selects ESP32-P4. The target build assembles `main/video_pie.S` for the P4 vector instructions. The host tests exercise the portable implementation. The build downloads a pinned driver archive, checks its SHA-256 and stages three board components. It also uses the dependencies in `dependencies.lock`. Keep the generated `build/` tree in place for testing. Do not use a generic full-device flash command.
 
 ## Test without a board
 
@@ -27,14 +27,14 @@ python tools/preview_png.py
 python test/test_video_rate.py
 ```
 
-Use a separate Python environment with **esptool 4.10.0** for `python test/test_flash.py` and the updater below. The test needs the Tab5 build images and simulates the device in memory. It does not access a serial port. Other esptool versions can have incompatible writer interfaces. The reference suite has six C tests, seven updater tests and four rate tests.
+Use a separate Python environment with **esptool 4.10.0** for `python test/test_flash.py` and the updater below. The test needs the Tab5 build images and simulates the device in memory. It does not access a serial port. Other esptool versions can have incompatible writer interfaces. The reference suite has six C tests, seven updater tests and five rate tests.
 
 ## Install the Tab5 app
 
 Use Python 3.11 or 3.12 with `python -m pip install esptool==4.10.0` in an isolated environment. The commands below use that Python. On Windows, `flash.ps1` is an optional front end. Supply `-Python` to choose the interpreter.
 
 1. Save a full backup of the device before starting. Disconnect the C5 and any other boards. The updater only targets compatible 16 MB Tab5 boards with ESP32-P4 rev 0.1–1.99. It rejects protected devices and incompatible chip revisions. It cannot verify the board model from the chip type alone.
-2. From the extracted firmware directory or the built project, run `python tools/flash.py list`. Substitute the actual Tab5 USB-C port for COM7 (on macOS, use the appropriate `/dev/cu.usbmodem…` path). Run `python tools/flash.py check --port COM7`. Check and verify reset the Tab5 at the end. Firmware v0.7.0 may power USB-A on boot.
+2. From the extracted firmware directory or the built project, run `python tools/flash.py list`. Substitute the actual Tab5 USB-C port for COM7 (on macOS, use the appropriate `/dev/cu.usbmodem…` path). Run `python tools/flash.py check --port COM7`. Check and verify reset the Tab5 at the end. Firmware v0.7.0 and later power USB-A on boot.
 3. If the partition layout matches, `python tools/flash.py write --port COM7` saves the current factory partition, updates the app at 0x10000, and verifies it by readback. The supported factory sizes are 1,500 KiB and the earlier 5 MiB layout. **Stop if the check reports DIFFERENT.** A separate initialize operation replaces bootloader and partition data and can make other stored data inaccessible. It is not a routine update.
 4. Keep the `backups/` directory private. The saved files cover only the regions touched. For a matching device, `python tools/flash.py restore --port COM7 --backup PATH` restores that backup. If verification was interrupted, reconnect and use `python tools/flash.py verify --port COM7` before considering another write.
 5. Start the Tab5 alone. Tap **STOP** and confirm **USB-A OFF**. Physically disconnect all power before attaching the [harness](hardware.md).

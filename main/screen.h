@@ -9,6 +9,6 @@ enum {
 };
 /* The top layer intercepts taps even at the previous STOP button position. */
 void screen_landscape(bool full);
-void screen_frame(unsigned slot, const uint16_t *pixels);
+void screen_frame(const uint16_t *pixels);
 void screen_build(void (*key_handler)(int));
 void screen_refresh(const bench_t *b, bool powered);

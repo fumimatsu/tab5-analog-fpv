@@ -17,7 +17,7 @@ Turn an **M5Stack Tab5** and a **Seeed Studio XIAO ESP32-C5** into a portable 5.
 - M5Stack Tab5 with 16 MB flash. Tested on ESP32-P4 revision 1.3. The updater targets revisions 0.1–1.99. Revision 3.x is unsupported.
 - XIAO ESP32-C5 with a suitable receive antenna. The WATCH4 build was tested on the standard 8 MiB board.
 - USB-A to USB-C **data** cable, a short eight-wire harness and a mating M5-Bus connector. A USB-C data cable for setting up the Tab5.
-- Tab5 firmware **v0.7.0** and one of the receiver options below. No PC is needed during normal operation.
+- Tab5 firmware **v0.8.0** and one of the receiver options below. No PC is needed during normal operation.
 
 | Receiver firmware | Available modes |
 |---|---|
@@ -48,9 +48,11 @@ One receiver visits the four channels in sequence. During video, the lower trace
 
 ## Results and limits
 
-The C5 demodulates the signal and emits six parallel bits with a 40 MHz clock. The Tab5 captures the waveform, recovers sync and color, and scales a **256 × 240** field with the P4's Pixel Processing Accelerator. USB carries control and power.
+The C5 outputs six bits of composite video and a 40 MHz clock. USB carries power and control. In **v0.8.0** the Tab5 uses both P4 cores and PIE vector instructions to recover **512 × 240 luma samples per field** and 128 × 120 samples per chroma component. The Pixel Processing Accelerator (PPA) scales one image while the CPU processes the next. Portrait and landscape fit preserve 4:3.
 
-With a real NTSC camera, **v0.6.0** recorded **58.78 display updates/s** in landscape 4:3 over 24.856 seconds of continuous intervals. Reacquisition and mode switches are excluded. **v0.7.0** added boot and power recovery tests without a transmitter. PAL color was tested with synthetic inputs. See the [bench record](docs/benchmarks.md) for interruptions and the outstanding test-pattern mismatch.
+An instrumented build repeatedly decoded a single saved NTSC color field from E1 on the Tab5. It averaged **59.95 fps in portrait and 59.94 fps in landscape 4:3**. The regular build reached 59.98 fps in both layouts with the C5 monochrome test raster. The original v0.8.0 passed an operator check. Sustained live camera rates for this version and end-to-end latency remain unmeasured.
+
+See the [benchmark conditions and limitations](docs/benchmarks.md) and [detailed performance report in Japanese](PERFORMANCE.md). The exact test-pattern comparison still reports a mismatch.
 
 ## Source and credits
 

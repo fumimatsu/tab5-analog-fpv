@@ -48,7 +48,7 @@ def main():
     common = {}
     for file in ["README.md", "README.ja.md", "LICENSE", "CHANGELOG.md",
                  "docs/hardware.md", "docs/build.md", "docs/benchmarks.md",
-                 "TECHNICAL.md", "c5/README.md", "flash.ps1", "tools/flash.py",
+                 "TECHNICAL.md", "PERFORMANCE.md", "c5/README.md", "flash.ps1", "tools/flash.py",
                  "tools/video_rate.py", "dependencies.lock"]:
         common[file] = (ROOT / file).read_bytes()
     for license_name in ("Apache-2.0.txt", "C5VRX-GPL-3.0.txt", "CC0-1.0.txt",
@@ -75,9 +75,13 @@ def main():
     for file in [ROOT / ".gitignore", ROOT / "CMakeLists.txt", ROOT / "sdkconfig.defaults",
                  ROOT / "c5/prepare.py", ROOT / "c5/watch_console.inc", ROOT / "c5/watch_control.inc",
                  *(ROOT / "main").glob("*"), *(ROOT / "test").glob("*"), *(ROOT / "tools").glob("*.py")]:
-        if file.is_file() and (file.suffix in {".c", ".h", ".inc", ".py", ".lock", ".defaults"}
+        if file.is_file() and (file.suffix in {".c", ".S", ".h", ".inc", ".py", ".lock", ".defaults"}
                                or file.name in {".gitignore", "CMakeLists.txt", "idf_component.yml"}):
             sources[file.relative_to(ROOT).as_posix()] = file.read_bytes()
+    # The P4 build uses assembly that the native host tests do not compile.
+    for name in re.findall(r'"([^"]+\.(?:c|cpp|S))"', sources["main/CMakeLists.txt"].decode()):
+        if "main/" + name not in sources:
+            raise ValueError("Missing firmware source: " + name)
     save(DIST / (base + "-source.zip"), sources)
     archives = [DIST / (base + suffix) for suffix in (".zip", "-source.zip")]
     sums = "".join(f"{sha(path.read_bytes())}  {path.name}\n" for path in archives)

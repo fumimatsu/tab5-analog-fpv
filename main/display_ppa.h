@@ -11,10 +11,9 @@ void display_counters_reset(void);
 uint32_t display_report_rates(unsigned run);
 void display_log(unsigned run, video_layout_t layout);
 void display_profile_decode(uint32_t us);
-esp_err_t display_present_panel(const uint16_t *pixels);
 
 /* One writer at a time. Input is VIDEO_YUV420 bytes of packed UYY/VYY.
- * Landscape frames go straight into the non-scanned MIPI-DPI frame buffer. */
-esp_err_t display_render(const uint8_t *packed, uint16_t *portrait, bool count);
+ * Only live jobs have timing data. Portrait stills use a separate buffer. */
+esp_err_t display_render(const uint8_t *packed, uint16_t *portrait, const video_timing_t *timing);
 esp_err_t display_wait_signal(void);
-uint16_t *display_portrait_buffer(unsigned slot);
+uint16_t *display_portrait_buffer(void);

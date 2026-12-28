@@ -231,7 +231,7 @@ def main():
     import esptool
     require(esptool.__version__.startswith("4.10."), "Use the ESP-IDF 5.4 Python or esptool==4.10.0")
     print("Tab5 resets after this action, including check and verify. "
-          "On boot, v0.7.0 starts AUTO and powers USB-A for the C5.", flush=True)
+          "On boot, v0.7.0 and later start AUTO and power USB-A for the C5.", flush=True)
     run(args, esptool)
 
 

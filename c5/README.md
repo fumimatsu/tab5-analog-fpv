@@ -36,7 +36,7 @@ python ../upstream/tools/flash.py COM6 --build build --app-only
 
 - `T` で `C5VRX5 version=5.0.633-watch.3 watch4=1` と保存局を読み、`SAMPLE_CLOCK enabled=1 requested=1 gpio=10 hz=40000000 dac_bit2_gpio=7 reboot=0` を確認します。設定が OFF の場合は C5 の Clock Pin D10 を ON にして電源を入れ直します。
 - 戻す場合は退避した同じ個体のアプリ、または同じ領域表の公式 5.0.633 アプリを元の位置へ戻します。全体を復元すると退避後の設定や記録も失われます。Tab5 の LIVE / TEST は公式版でも使えます。
-- PC から C5 の USB を抜き、停止中の Tab5 の USB-A へ接続します。Tab5 の v0.7.0 は起動すると自動で給電と4局巡回を開始します。停止中からは **AUTO** で開始します。配線と操作は [Tab5 側の説明](../README.ja.md) を参照してください。
+- PC から C5 の USB を抜き、停止中の Tab5 の USB-A へ接続します。Tab5 の v0.7.0 以降は起動すると自動で給電と4局巡回を開始します。停止中からは **AUTO** で開始します。配線と操作は [Tab5 側の説明](../README.ja.md) を参照してください。
 
 ## 診断
 

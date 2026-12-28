@@ -56,8 +56,11 @@ static int tap_at(int x, int y, lv_event_code_t event)
 
 static void flush(lv_display_t *d, const lv_area_t *area, uint8_t *data)
 {
-    (void)area;
-    CHECK(data == (uint8_t *)pixels);
+    CHECK(area->x1 >= 0 && area->x2 < PANEL_W && area->y1 >= 0 && area->y2 < PANEL_H);
+    uint32_t width = (uint32_t)lv_area_get_width(area);
+    uint32_t stride = lv_draw_buf_width_to_stride(width, LV_COLOR_FORMAT_RGB565);
+    for (int y = area->y1; y <= area->y2; ++y, data += stride)
+        memcpy(pixels + y * PANEL_W + area->x1, data, width * sizeof(*pixels));
     flushed = true;
     lv_display_flush_ready(d);
 }
@@ -195,14 +198,14 @@ static void watch_screens(void)
     b.freq = 5705;
     strcpy(b.channel,"E1");
     b.monitor.locked = b.monitor.frame_color = true;
-    b.monitor.fps10 = 385;
+    b.monitor.fps10 = 599; /* synthetic NTSC field cadence */
     b.monitor.signal.standard = SIGNAL_NTSC;
     b.monitor.displayed = 400;
     static uint16_t sample[DISPLAY_W * DISPLAY_H];
     static const uint16_t bars[] = {0xbdf7,0xbde0,0x05f7,0x05e0,0xb817,0xb800,0x0017,0};
     for (unsigned i = 0; i < DISPLAY_W * DISPLAY_H; ++i)
         sample[i] = bars[(i % DISPLAY_W)*8/DISPLAY_W];
-    screen_frame(0,sample);
+    screen_frame(sample);
     render(&b,"simulated-hold.rgb565");
     CHECK(gesture_at(582,1200,1500) == KEY_C5_RESTART);
     CHECK(gesture_at(400,490,100) == 'f');
@@ -226,7 +229,9 @@ int main(void)
     lv_init();
     lv_display_t *d = lv_display_create(720, 1280);
     lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
-    lv_display_set_buffers(d, pixels, NULL, sizeof(pixels), LV_DISPLAY_RENDER_MODE_FULL);
+    /* Match the Tab5's partial refresh, including a persistent PPA viewport. */
+    static uint16_t tile[PANEL_W * 20];
+    lv_display_set_buffers(d, tile, NULL, sizeof(tile), LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(d, flush);
     screen_build(pressed);
     pointer = lv_indev_create();
@@ -310,7 +315,7 @@ int main(void)
         unsigned x = (i % DISPLAY_W) * 255 / (DISPLAY_W - 1);
         rgb[i] = (uint16_t)(((x >> 3) << 11) | ((x >> 2) << 5) | (x >> 3));
     }
-    screen_frame(0, rgb);
+    screen_frame(rgb);
     b.monitor.signal = (video_measure_t){.standard = SIGNAL_NTSC, .tip = 34, .blank = 80,
                                          .h = 267, .broad = 6, .rows = 240};
     b.monitor.locked = b.monitor.rf_video = true;
@@ -344,6 +349,19 @@ int main(void)
     b.monitor.locked = false;
     render(&b, NULL);
     CHECK(pixels[161 * 720 + 679] != 0xffff);
+    /* Live PPA writes never install a visible LVGL image. A status
+     * refresh must leave these pixels alone until lock goes away. */
+    b.monitor.locked = true;
+    render(&b, NULL);
+    const unsigned corner = (PREVIEW_Y + 5) * PANEL_W + PREVIEW_X + 10;
+    uint16_t background = pixels[corner];
+    pixels[corner] = 0xffff;
+    ++b.monitor.displayed;
+    render(&b, NULL);
+    CHECK(pixels[corner] == 0xffff);
+    b.monitor.locked = false;
+    render(&b, NULL);
+    CHECK(pixels[corner] == background);
     b.monitor.locked = true;
     b.phase = FAILED;
     for (int f = USB_MISSING; f <= DISPLAY_ERROR; ++f) {
