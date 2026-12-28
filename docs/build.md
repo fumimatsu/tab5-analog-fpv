@@ -1,0 +1,61 @@
+# Build, test and install
+
+[Home](../README.md) · [Wiring](hardware.md) · [日本語の手順](../README.ja.md) · [WATCH4 日本語](../c5/README.md)
+
+Use the **source archive** or a checkout for builds. The **Tab5 firmware archive** contains the prebuilt P4 images, updater, documentation and notices. A separate C5 build is needed for AUTO. Keep the boards physically disconnected from each other when programming either one.
+
+## Build the Tab5 app
+
+Activate ESP-IDF **5.4.2** for ESP32-P4 in a clean shell. Run the following command from the source root.
+
+```sh
+idf.py build
+```
+
+The target and defaults are set by the project. The build downloads a pinned driver archive, checks its SHA-256 and stages three board components. It also uses the dependencies in `dependencies.lock`. Keep the generated `build/` tree in place for testing. Do not use a generic full-device flash command.
+
+## Test without a board
+
+The display test needs the managed LVGL component from the build. The reference check downloads files verified by SHA-256 into `.local/ref`. The older receiver UI and its boot image are only used in this optional host test.
+
+```sh
+python tools/prepare_reference.py
+cmake -S test -B build-host -DCHECK_SCREEN=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-host --config Release --parallel 4
+ctest --test-dir build-host -C Release --output-on-failure
+python tools/preview_png.py
+python test/test_video_rate.py
+```
+
+Use a separate Python environment with **esptool 4.10.0** for `python test/test_flash.py` and the updater below. The test needs the Tab5 build images and simulates the device in memory. It does not access a serial port. Other esptool versions can have incompatible writer interfaces. The reference suite has six C tests, seven updater tests and four rate tests.
+
+## Install the Tab5 app
+
+Use Python 3.11 or 3.12 with `python -m pip install esptool==4.10.0` in an isolated environment. The commands below use that Python. On Windows, `flash.ps1` is an optional front end. Supply `-Python` to choose the interpreter.
+
+1. Save a full backup of the device before starting. Disconnect the C5 and any other boards. The updater only targets compatible 16 MB Tab5 boards with ESP32-P4 rev 0.1–1.99. It rejects protected devices and incompatible chip revisions. It cannot verify the board model from the chip type alone.
+2. From the extracted firmware directory or the built project, run `python tools/flash.py list`. Substitute the actual Tab5 USB-C port for COM7 (on macOS, use the appropriate `/dev/cu.usbmodem…` path). Run `python tools/flash.py check --port COM7`. Check and verify reset the Tab5 at the end. Firmware v0.7.0 may power USB-A on boot.
+3. If the partition layout matches, `python tools/flash.py write --port COM7` saves the current factory partition, updates the app at 0x10000, and verifies it by readback. The supported factory sizes are 1,500 KiB and the earlier 5 MiB layout. **Stop if the check reports DIFFERENT.** A separate initialize operation replaces bootloader and partition data and can make other stored data inaccessible. It is not a routine update.
+4. Keep the `backups/` directory private. The saved files cover only the regions touched. For a matching device, `python tools/flash.py restore --port COM7 --backup PATH` restores that backup. If verification was interrupted, reconnect and use `python tools/flash.py verify --port COM7` before considering another write.
+5. Start the Tab5 alone. Tap **STOP** and confirm **USB-A OFF**. Physically disconnect all power before attaching the [harness](hardware.md).
+
+## Build WATCH4 for the XIAO
+
+This optional extension targets standard 8 MiB XIAO ESP32-C5 hardware and upstream C5VRX-5 **5.0.633**. Start a separate shell using ESP-IDF **6.0.2**. Run these commands from the project root.
+
+```sh
+git clone --depth 1 --branch c5vrx5-v5.0.633 https://github.com/Twotoz/C5VRX.git .local/upstream
+python c5/prepare.py .local/upstream .local/watch
+cd .local/watch
+idf.py build
+```
+
+The preparation tool checks the upstream commit, stages its sources locally and applies the WATCH4 changes. The generated tree is disposable. Its startup screen reads `WATCH4 UNOFFICIAL` and preserves the calibration notice. The C5 build must use the pinned PHY library. If the build reports an unverified PHY, check the IDF checkout and submodules.
+
+Follow [upstream setup](https://github.com/Twotoz/C5VRX/tree/ba945b0e516c99e62250d20e41807caa6dc30fc4) and the [receiver notes](../c5/README.md). Only use the app-only upgrade on a verified matching stock installation with factory at 0x10000, size 0x300000, followed by flightlog. Save and verify a full backup first. With the receiver isolated, use its own upstream flash tool. The Tab5 updater cannot program the C5. The upstream app-only procedure does not check the partition layout or create the backup for you.
+
+After reboot, confirm `5.0.633-watch.3`, `watch4=1` and an enabled D10 clock using the C5 console command `T`. Stop and remove power before connecting the boards. No receiver binary, boot artwork or physical-device backup belongs in the release archives.
+
+## Prepare local distribution files
+
+After the Tab5 build and display tests, run `python tools/preview_png.py` and `python tools/package.py`. The output directory is `dist/`. Keep both archives and their checksums together. Use `SHA256SUMS` to check the actual archives. The checksums in the bench notes identify earlier test builds. Fresh ESP-IDF builds may have different build metadata. The package command runs locally, without contacting a board or publishing a release.

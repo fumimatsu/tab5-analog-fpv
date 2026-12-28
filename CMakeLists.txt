@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.16)
+set(IDF_TARGET "esp32p4")
+if(NOT PYTHON)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(PYTHON "${Python3_EXECUTABLE}")
+endif()
+execute_process(COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/prepare_bsp.py"
+                COMMAND_ERROR_IS_FATAL ANY)
+set(EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/components")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(tab5_c5rx_test VERSION 0.7.0)
